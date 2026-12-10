@@ -117,8 +117,9 @@ for humanity. Consumers:
   this, nothing past a file's first screen could be seen), and `Ctrl-e` /
   `Ctrl-y` / `Ctrl-d` / `Ctrl-u` / `Ctrl-f` / `Ctrl-b` and PgUp / PgDn
   scroll. F1–F4 (SS3) and rxvt's Shift keys no longer leak into the buffer.
+- **v1.13.2** — cyim-lsp `1.5.5`, its move to cyrius 6.7.18. No source change.
 
-Current pins: cyrius `6.7.18`, vyakarana `2.10.0`, cyim-lsp `1.5.4`,
+Current pins: cyrius `6.7.18`, vyakarana `2.10.0`, cyim-lsp `1.5.5`,
 darshana `1.7.0`.
 
 Live state in [`docs/development/state.md`](docs/development/state.md);

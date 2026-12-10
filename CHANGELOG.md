@@ -4,6 +4,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.13.2] — 2026-12-10
+
+### Changed
+
+- **cyim-lsp `1.5.4` → `1.5.5`**, its toolchain-pin release onto cyrius 6.7.18. No cyim source
+  change. The bundle's code is the same; its sidecar no longer asks for the stdlib's `process`
+  module, which neither cyim nor the plugin calls. The three files that only it pulled in
+  (`lib/process.cyr`, `lib/process_agnos.cyr`, `lib/process_win.cyr`) are dropped, `cyrius.lock`
+  goes from 46 rows to 43, and the host binary from 1,334,384 to 1,313,752 B.
+- **Checks, before → after:** host and `--agnos` builds OK → OK, 0 warnings; `cyrius test` 26 suites,
+  1,521 assertions → the same; fuzz 6 → 6; `tests/cli_smoke.sh` 272 → 272;
+  `tests/integration_smoke.py` passes both times.
+
 ## [1.13.1] — 2026-11-11
 
 **The screen scrolls.** Through 1.13.0 cyim had no view. Every frame drew the

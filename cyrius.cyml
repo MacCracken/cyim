@@ -48,7 +48,7 @@ modules = ["dist/vyakarana.cyr"]
 # LSP client; its hooks are registered in src/plugins/lsp_glue.cyr.
 [deps.cyim-lsp]
 git = "https://github.com/MacCracken/cyim-lsp.git"
-tag = "1.5.4"
+tag = "1.5.5"
 modules = ["dist/cyim-lsp.cyr"]
 
 # TTY primitives: termios, alt screen, SGR, winsize, signalfd, sanitizer.
