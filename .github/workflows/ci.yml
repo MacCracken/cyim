@@ -41,14 +41,18 @@ jobs:
         # here. The installer is fetched from that same TAG rather than from
         # `main`: an immutable ref, and install.sh carries the release signing
         # pubkey for exactly the version it installs (its CVE-13 note).
+        #
+        # Downloaded to a file first, then run (1.14.0): in `curl | sh` a
+        # failed download leaves the shell an empty script, which succeeds.
         run: |
           set -e
           CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
           [ -n "$CYRIUS_VERSION" ] \
             || { echo "::error::could not read [package].cyrius from cyrius.cyml"; exit 1; }
           echo "Installing Cyrius $CYRIUS_VERSION"
-          curl -sSfL "https://raw.githubusercontent.com/MacCracken/cyrius/${CYRIUS_VERSION}/scripts/install.sh" \
-            | CYRIUS_VERSION="$CYRIUS_VERSION" sh
+          curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/install.sh" \
+            "https://raw.githubusercontent.com/MacCracken/cyrius/${CYRIUS_VERSION}/scripts/install.sh"
+          CYRIUS_VERSION="$CYRIUS_VERSION" sh "$RUNNER_TEMP/install.sh"
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
           echo "CYRIUS_HOME=$HOME/.cyrius" >> "$GITHUB_ENV"
 
@@ -73,10 +77,7 @@ jobs:
         run: cyrius deps
 
       - name: Format check
-        # Per-file loop, deliberately NOT `cyrfmt --check src/*.cyr`: cyrfmt
-        # reads only argv[1] and silently ignores the rest, so the glob form
-        # checks the first entry and exits 0 (patra's CI carries the same
-        # warning; libro sat green over five unformatted files that way).
+        # A loop, so that every unformatted file is named at once.
         #
         # cyim had NO format gate until 1.8.2, which is how three files
         # drifted unnoticed when cyrius 6.5.28 gave cyrfmt the parenthesis
@@ -104,10 +105,9 @@ jobs:
         # `exceeds 120 characters` rule on comment-divider lines
         # (cosmetic only). Anything else is a hard fail.
         #
-        # cyrius lint exits non-zero when it has anything to report
-        # (even "0 warnings"), so both the tool invocation and the
-        # inner grep (which exits 1 on no match) need `|| true` to
-        # avoid colliding with the implicit `set -e` on `run:`.
+        # `cyrius lint` exits 0 also when it warns, so the step reads its
+        # output. The inner grep exits 1 on no match and needs `|| true`
+        # to get past the implicit `set -e` on `run:`.
         #
         # 1.8.2: `src/plugins/*.cyr` added. It had never been linted, and it
         # is a third of the LSP consumer surface.
@@ -126,7 +126,7 @@ jobs:
 
       - name: Test
         # Bare `cyrius test` picks up the [build].test entry AND
-        # auto-discovers tests/*.tcyr (cc5 v5.6.28+).
+        # auto-discovers tests/*.tcyr.
         run: cyrius test
 
       - name: Fuzz
@@ -144,12 +144,11 @@ jobs:
         run: cyrius bench tests/perf.bcyr
 
       - name: CLI smoke
-        # tests/cli_smoke.sh drives the six one-shot agent verbs
-        # (--write / --replace[-all] / --grep / --batch / --headless) and
-        # every modifier, asserting exit codes and on-disk results — the
-        # `daimon` consumer surface, the contract CLAUDE.md § Consumers
-        # commits to. It had never been a CI step, so the agent-facing half
-        # of cyim was ungated until 1.8.2.
+        # tests/cli_smoke.sh drives the one-shot agent verbs
+        # (docs/guides/usage.md lists them) and every modifier, asserting exit
+        # codes and on-disk results — the `daimon` consumer surface, the
+        # contract CLAUDE.md § Consumers commits to. It had never been a CI
+        # step, so the agent-facing half of cyim was ungated until 1.8.2.
         run: bash tests/cli_smoke.sh
 
       - name: LSP smoke
@@ -187,7 +186,8 @@ jobs:
         # tests/integration_smoke.py spawns the cyim binary under a
         # real PTY (via pty.fork) and drives recorded keystroke
         # sequences end-to-end. Covers M1–M4 behavior (search +
-        # undo + dot + visual + multi-window + highlight).
+        # undo + dot + visual + multi-window + highlight), the terminal
+        # state a signal leaves, and the language server's start.
         run: python3 tests/integration_smoke.py
 
       - name: DCE parity check
@@ -218,8 +218,9 @@ jobs:
           CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
           [ -n "$CYRIUS_VERSION" ] \
             || { echo "::error::could not read [package].cyrius from cyrius.cyml"; exit 1; }
-          curl -sSfL "https://raw.githubusercontent.com/MacCracken/cyrius/${CYRIUS_VERSION}/scripts/install.sh" \
-            | CYRIUS_VERSION="$CYRIUS_VERSION" sh
+          curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/install.sh" \
+            "https://raw.githubusercontent.com/MacCracken/cyrius/${CYRIUS_VERSION}/scripts/install.sh"
+          CYRIUS_VERSION="$CYRIUS_VERSION" sh "$RUNNER_TEMP/install.sh"
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
           echo "CYRIUS_HOME=$HOME/.cyrius" >> "$GITHUB_ENV"
 

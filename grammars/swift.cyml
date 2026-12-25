@@ -1,44 +1,38 @@
 # swift — Swift tokenizer grammar
 #
-# Rule scheme per ADR 0005. Close in shape to kotlin.cyml — both
-# are mobile-first JVM-or-LLVM-flavoured languages with
-# expression-oriented control flow, optionals, and string
-# interpolation.
+# Rule scheme per ADR 0005. Close in shape to kotlin.cyml.
 #
 # Stand-in corpus per [ADR 0006](../docs/adr/0006-standin-corpus-policy.md):
-# vidya doesn't ship a Swift reference sample yet. The local
-# `tests/corpus/concept.swift` mirrors the lexer+parser theme used
-# elsewhere, exercising `enum` cases with associated values,
-# `indirect enum`, `final class`, optionals (`peek() ->
-# Character?`), `guard`, multi-line strings (`"""…"""`), and the
-# Swift keyword set.
+# tests/corpus/concept.swift — vidya ships no Swift sample.
 #
-# Multi-line strings: `"""…"""` pair rule is declared **before**
-# the regular `"…"` rule so the longer prefix wins (per
-# [ADR 0008](../docs/adr/0008-toml-triple-quoted-strings.md) for
-# TOML).
+# Attributes (`@available`, `@objc`) and closure parameters (`$0`) are one
+# identifier each. Multi-line strings (`"""…"""`), the `#`-delimited
+# strings and the regex literal `#/…/#` are one string each.
 #
-# Attributes (`@available`, `@objc`, `@MainActor`): `@` is in
-# `ident_start`, so each tokenizes as one ident.
+# Contextual words are keywords when real Swift uses them as one more
+# often than as a name (`didSet`, `nonisolated`, `borrowing`). `get`,
+# `set`, `copy`, `consume`, `optional` and `isolated` are identifiers, and
+# so is `package`: every manifest says `let package = Package(…)`, few
+# projects use the access level.
 #
-# Known gaps (not triggered by the stand-in):
-#   - String interpolation `\(expr)` stays inside the string-pair
-#     span per [ADR 0003](../docs/adr/0003-string-expansion-not-retokenized.md).
-#     Theme can post-process.
-#   - Extended delimiters `#"…"#`, `##"…"##`, `#"""…"""#` are one
-#     string since 2.9.5 (ADR 0030), but their `\#"` escape is not
-#     read: `#"\#"#"#` closes at the first `"#`.
-#   - Nestable block comments (Swift's `/* */` is technically
-#     nestable per the spec; the pair rule closes at the first
-#     `*/`, so after a nested comment the rest of the outer one
-#     tokenizes as code).
+# Known limits:
+#   - `\(expr)` in a string is not re-tokenized (ADR 0003).
+#   - A string with `#` delimiters does not read its `\#"` escape:
+#     `#"\#"#"#` closes at the first `"#`.
+#   - A bare regex literal (`/x"y/`) is code, so a quote in it opens a
+#     string, and a `#` after a blank at its end (`/issue #/`) a `#/…/#`.
+#   - `#/…/#` is read with one or two `#`.
+#   - Swift's block comments nest; the pair rule closes at the first
+#     `*/`, and the rest of the outer comment reads as code.
+#   - Hexadecimal floats split at the `p`: `0x1p-3`.
 
 [grammar]
 name = "swift"
 extensions = [".swift"]
+shebangs = ["swift"]
 
 [defaults]
-shebang = false
+shebang = true
 whitespace = true
 
 # `@` for attributes (`@available`, `@objc`, `@MainActor`).
@@ -54,7 +48,7 @@ number_0o      = true
 number_float   = true      # `1.5`, `1e5`, `2.5e-3` as one number (ADR 0026)
 number_separator = "_"    # `1_000` (ADR 0026)
 # Tuple indexes: `t.0.1` is `t . 0 . 1`, as Swift's own lexer reads it —
-# a number right after a lone `.` takes no fraction (2.9.3). `0.0...1.5`
+# a number right after a lone `.` takes no fraction. `0.0...1.5`
 # keeps its floats: a `.` that ends `...` is not lone.
 number_tuple_index = true
 
@@ -65,9 +59,12 @@ char_literal  = true
 # Operators in longest-match order. Swift-specific: `..<` (range
 # excluding upper bound), `...` (closed range), `??` (nil-
 # coalesce), `?.` (optional chain), `->` (return-type arrow),
-# `&+` / `&-` / `&*` (overflow-checked arithmetic), `===` / `!==`
-# (identity), plus the standard C-family set.
+# `&+` / `&-` / `&*` (wrapping arithmetic), `&<<` / `&>>` (masking
+# shifts), `~=` (pattern match), `===` / `!==` (identity), plus the
+# standard C-family set.
 operators = [
+    "&<<=", "&>>=",
+    "&<<", "&>>", "&+=", "&-=", "&*=",
     "===", "!==",
     "<<=", ">>=",
     "..<", "...",
@@ -77,7 +74,7 @@ operators = [
     "->", "??", "?.",
     "&+", "&-", "&*",
     "+=", "-=", "*=", "/=", "%=",
-    "&=", "|=", "^=",
+    "&=", "|=", "^=", "~=",
     "++", "--",
     "=", "+", "-", "*", "/", "%",
     "!", "~", "&", "|", "^",
@@ -101,13 +98,22 @@ punctuation = [
 
 # Extended string delimiters — `#"…"#`, `##"…"##`, multi-line
 # `#"""…"""#` — end at a quote followed by as many `#` as opened them
-# (ADR 0030, 2.9.5). The `"""` form first, so it wins at its opener.
+# (ADR 0030). The `"""` form first, so it wins at its opener — with the
+# line break that must follow it: `#"""#` is a string of one quote.
 [[rules]]
 kind = "string"
 match = "heredoc"
 body = "inline"
 repeat = "#"
-open = "\"\"\""
+open = "\"\"\"\n"
+close = "\"\"\""
+
+[[rules]]
+kind = "string"
+match = "heredoc"
+body = "inline"
+repeat = "#"
+open = "\"\"\"\r"
 close = "\"\"\""
 
 [[rules]]
@@ -117,6 +123,25 @@ body = "inline"
 repeat = "#"
 open = "\""
 close = "\""
+
+
+# The regex literal `#/…/#`, `##/…/##`, only where an expression starts:
+# the `#/` that ends a bare one (`/^#/`) opens nothing.
+[[rules]]
+kind = "string"
+match = "pair"
+start = "#/"
+end = "/#"
+escape = "\\"
+start_after = " \t\r\n([{,:;=!"
+
+[[rules]]
+kind = "string"
+match = "pair"
+start = "##/"
+end = "/##"
+escape = "\\"
+start_after = " \t\r\n([{,:;=!"
 
 
 [[rules]]
@@ -155,19 +180,20 @@ kind = "keyword"
 match = "words"
 words = [
     # Module / imports
-    "import", "module",
+    "import",
     # Type-declaration heads
     "class", "struct", "enum", "protocol", "extension",
     "actor", "associatedtype", "typealias",
-    "indirect",
+    "indirect", "precedencegroup", "macro",
     # Modifiers / visibility
     "public", "private", "fileprivate", "internal",
     "open", "final", "static", "lazy", "weak", "unowned",
     "mutating", "nonmutating", "convenience", "required",
     "override", "dynamic", "infix", "prefix", "postfix",
+    "nonisolated", "borrowing", "consuming", "sending",
     # Declaration heads
     "func", "let", "var", "init", "deinit", "subscript",
-    "operator",
+    "operator", "willSet", "didSet",
     # Control flow
     "if", "else", "guard", "switch", "case", "default",
     "while", "repeat", "for", "in",
@@ -181,7 +207,7 @@ words = [
     # Reserved literals
     "true", "false", "nil",
     # Type / generics
-    "any", "some", "Any", "Type",
+    "any", "some", "each", "Any", "Type",
     "inout",
 ]
 

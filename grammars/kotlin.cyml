@@ -1,42 +1,38 @@
 # kotlin — Kotlin tokenizer grammar
 #
-# Rule scheme per ADR 0005. JVM-language sibling of java.cyml,
-# tuned for Kotlin's syntactic surface.
+# Rule scheme per ADR 0005. JVM-language sibling of java.cyml.
 #
 # Stand-in corpus per [ADR 0006](../docs/adr/0006-standin-corpus-policy.md):
-# vidya doesn't ship a Kotlin reference sample yet. The local
-# `tests/corpus/concept.kt` mirrors the lexer+parser theme used
-# elsewhere, exercising data classes, sealed interfaces, when
-# expressions, lambdas, string templates, char literals, the `to`
-# infix function, and the Kotlin keyword set. Replace with a
-# vidya snapshot when one ships.
+# tests/corpus/concept.kt — vidya ships no Kotlin sample.
 #
-# Annotations: `@` is in `ident_start` so `@Override`,
-# `@JvmStatic`, etc. tokenize as a single ident. Same call as
-# java.cyml. A use-site target splits at the `:` punctuation —
-# `@file:JvmName` is `@file` + `:` + `JvmName`.
+# `@` and `$` are in `ident_start`: `@JvmStatic` is one identifier, as in
+# java.cyml. A use-site target splits at the `:` — `@file:JvmName` is
+# `@file` `:` `JvmName`. `$name` and `${…}` inside a string stay part of
+# it (ADR 0003).
 #
-# Identifier dollar: `$` is in `ident_start` so `$variable`
-# string interpolation references can be tokenized as part of an
-# ident — though string interpolation itself stays inside the
-# string-pair span (consistent with [ADR 0003](../docs/adr/0003-string-expansion-not-retokenized.md)
-# for shell). A consumer wanting to colour interpolation breaks
-# does it post-tokenization.
+# Raw strings (`"""…"""`) are one string with no escapes. The `#!` line of
+# a script is one token.
 #
-# Known gaps (not triggered by the stand-in):
-#   - Triple-quoted raw strings `"""…"""`. Not in the stand-in.
-#     Add a pair rule ahead of the regular string rule when a
-#     corpus needs them — see [ADR 0008](../docs/adr/0008-toml-triple-quoted-strings.md)
-#     for the same shape in TOML.
-#   - (Not a gap since 2.9.7: suffixes `42L`, `1.5f`, `10u` and `.5`
-#     join the number; floats and `1_000_000` since 2.7.0, ADR 0026.)
+# Soft words are keywords when real Kotlin uses them as one more often
+# than as a name: `inner`, `init`, `constructor`. `value`, `field`,
+# `expect` and `actual` are identifiers. So are `get` and `set`, kept a
+# pair: `set` names a method as often as it is an accessor. A word of the
+# list is a keyword inside an import path too (`androidx.annotation`), and
+# `annotation` is one although it is mostly a name: it leads a declaration.
+#
+# Known limits:
+#   - A raw string that ends in a quote (`"""say "hi""""`) closes one
+#     quote early, and the quote left over opens a string.
+#   - Block comments nest in Kotlin; the pair rule closes at the first
+#     `*/`, so the rest of the outer one is read as code.
 
 [grammar]
 name = "kotlin"
 extensions = [".kt", ".kts"]
+shebangs = ["kotlin"]
 
 [defaults]
-shebang = false
+shebang = true
 whitespace = true
 
 ident_start = "A-Za-z_$@"
@@ -47,8 +43,8 @@ number_0x      = true
 number_0b      = true
 number_0o      = false
 number_float   = true      # `1.5`, `1e5`, `2.5e-3` as one number (ADR 0026)
-number_lead_dot = true    # `.5` (ADR 0026, 2.9.7)
-# Type suffixes join the literal: `10L`, `10u`, `1.5f` (2.9.7).
+number_lead_dot = true    # `.5` (ADR 0026)
+# Type suffixes join the literal: `10L`, `10u`, `1.5f`.
 number_suffixes = ["L", "u", "U", "uL", "UL", "f", "F"]
 number_separator = "_"    # `1_000` (ADR 0026)
 
@@ -57,7 +53,7 @@ unicode_ident = true
 char_literal  = true
 
 # Operators in longest-match order. Kotlin-specific: `?:` (Elvis),
-# `?.` (safe-call), `!!` (not-null assert), `..` (range), `->`
+# `?.` (safe-call), `!!` (not-null assert), `..` / `..<` (ranges), `->`
 # (lambda / when arms), `::` (callable reference), `===` / `!==`
 # (referential equality), plus the standard C-family set.
 operators = [
@@ -67,7 +63,7 @@ operators = [
     "<<", ">>",
     "&&", "||",
     "==", "!=", "<=", ">=",
-    "->", "::", "?:", "?.", "..",
+    "->", "::", "?:", "?.", "..<", "..",
     "!!",
     "+=", "-=", "*=", "/=", "%=",
     "++", "--",
@@ -76,7 +72,7 @@ operators = [
     "<", ">",
     "?",
     # `'` / `\` fallbacks for stray quote / backslash bytes outside
-    # a literal. (`'\u0041'` is one char-literal token since 2.5.2.)
+    # a literal. (`'\u0041'` is one char-literal token.)
     "'", "\\",
 ]
 
@@ -101,6 +97,15 @@ start = "/*"
 end = "*/"
 
 
+# Raw strings: no escapes. Before the `"` rule, so the longer opener wins
+# (ADR 0008).
+[[rules]]
+kind = "string"
+match = "pair"
+start = "\"\"\""
+end = "\"\"\""
+
+
 [[rules]]
 kind = "string"
 match = "pair"
@@ -117,7 +122,7 @@ words = [
     "package", "import",
     # Type declarations
     "class", "interface", "object", "enum", "data",
-    "sealed", "annotation", "companion",
+    "sealed", "annotation", "companion", "inner",
     # Modifiers / visibility
     "public", "internal", "private", "protected",
     "open", "final", "abstract", "override", "lateinit",
@@ -125,7 +130,7 @@ words = [
     "tailrec", "operator", "infix", "suspend",
     "vararg", "reified", "const",
     # Declaration heads
-    "fun", "val", "var", "typealias",
+    "fun", "val", "var", "typealias", "constructor", "init",
     # Control flow
     "if", "else", "when", "while", "do", "for",
     "break", "continue", "return", "throw",

@@ -18,7 +18,8 @@
 # All TTY state changes wrap the loop: raw on / alt-screen on at start; at
 # exit cooked FIRST, then alt-screen off, then the signal blocks released
 # last (darshana ADR 0002's order). EOF and quit both fall through to the
-# same teardown path.
+# same teardown path. A signal that ends cyim gives the terminal back from its
+# own handler (src/tty.cyr).
 
 include "lib/vyakarana.cyr"
 # cyim-lsp 1.0.2 — first external sandhi-pattern plugin folded in.
@@ -50,16 +51,10 @@ include "src/plugins/trailing_ws.cyr"
 # pure-protocol API; registers its hook callbacks and six
 # `:lsp-*` ex-commands against cyim's plugin ABI.
 include "src/plugins/lsp_glue.cyr"
-# niyama 1.0.1 folded into cyrius stdlib at 5.9.0 (sandhi-pattern).
-# Not vendored (since 1.11.0): the compiler resolves `lib/niyama.cyr`
-# from the pinned snapshot, `~/.cyrius/versions/<pin>/lib`, so it is
-# always the pin's own. Pulled here via explicit include rather than
-# `[deps].stdlib` auto-prepend — the sandhi fold pattern, which keeps
-# opt-in libs out of every build (folded ~6.6 KLOC + folded peers stay under
-# the 2 MB preprocess_out cap that motivated opt-in includes for
-# folded libs at cyrius v5.8.65). Engines exposed: bre, re2, pcre,
-# vim (v1.3.0); fuzzy gated to v1.3.1 because its `_search_at`
-# asymmetry needs explicit per-verb gating.
+# niyama — the regex engines behind --regex=: bre, re2, pcre, vim (v1.3.0)
+# and fuzzy (v1.3.1). Part of the cyrius stdlib since 5.9.0. Listed in
+# `[deps].stdlib` since 1.14.0, so `lib/` and `cyrius.lock` cover it. From
+# 1.11.0 to 1.13.2 the compiler took the pinned toolchain's own copy.
 include "lib/niyama.cyr"
 include "src/version_str.cyr"
 include "src/buffer.cyr"
@@ -100,7 +95,9 @@ include "src/agnos_line.cyr"
 #
 #   - **A signal handler.** Refused upstream: darshana's ADR 0002 declines to
 #     ship a `sigaction`-shaped install API because of the `sa_restorer`
-#     trampoline trap, and cyim is not going to hand-roll one.
+#     trampoline trap, and cyim is not going to hand-roll one. (The handler
+#     for the signals that END cyim, src/tty.cyr, never returns, so it has no
+#     such trampoline. A resize handler would have to return.)
 #   - **A read timeout** (termios VMIN=0/VTIME=N). Would make an idle editor
 #     wake several times a second forever, and it means reaching into the
 #     termios state darshana owns — explicitly outside its state-restore model.
@@ -137,6 +134,13 @@ fn _pipe_guard_close(pfd) { return 0; }
 #endif
 #ifndef CYRIUS_TARGET_AGNOS
 #ifndef CYRIUS_TARGET_MACOS
+# Add `fd` to the epoll set, readable, with the fd itself as the event's data.
+# Returns epoll_ctl's answer: negative when it failed.
+fn _watch_add(epfd, fd) {
+    var ev[16];
+    return sys_epoll_ctl(epfd, EPOLL_CTL_ADD, fd, epoll_event_set(&ev, 1, fd));   # 1 = EPOLLIN
+}
+
 # Open the SIGWINCH signalfd and an epoll set watching it plus stdin.
 # Returns the epoll fd, or -1 if the watch could not be established.
 # Writes the signalfd through `wfd_slot` (-1 when there is none).
@@ -149,30 +153,10 @@ fn _resize_watch_open(wfd_slot) {
         tty_close_signalfd(wfd, TTY_SIGMASK_WINCH);
         return 0 - 1;
     }
-    # struct epoll_event: u32 events at 0, u64 data at 4 (x86_64 packs it) or
-    # at 8 (aarch64 leaves it aligned). Same split the stdlib's own reactor
-    # uses; the read side below must agree with this write.
-    var ev[16];
-    store32(&ev, 1);                 # EPOLLIN
-    #ifdef CYRIUS_ARCH_AARCH64
-    store64(&ev + 8, 0);             # data = the fd itself
-    #endif
-    #ifndef CYRIUS_ARCH_AARCH64
-    store64(&ev + 4, 0);
-    #endif
-    if (sys_epoll_ctl(epfd, EPOLL_CTL_ADD, 0, &ev) < 0) {
-        file_close(epfd);
-        tty_close_signalfd(wfd, TTY_SIGMASK_WINCH);
-        return 0 - 1;
-    }
-    store32(&ev, 1);
-    #ifdef CYRIUS_ARCH_AARCH64
-    store64(&ev + 8, wfd);
-    #endif
-    #ifndef CYRIUS_ARCH_AARCH64
-    store64(&ev + 4, wfd);
-    #endif
-    if (sys_epoll_ctl(epfd, EPOLL_CTL_ADD, wfd, &ev) < 0) {
+    var bad = 0;
+    if (_watch_add(epfd, 0) < 0)   { bad = 1; }
+    if (_watch_add(epfd, wfd) < 0) { bad = 1; }
+    if (bad == 1) {
         file_close(epfd);
         tty_close_signalfd(wfd, TTY_SIGMASK_WINCH);
         return 0 - 1;
@@ -205,14 +189,10 @@ fn _resize_watch_close(epfd, wfd) {
 # watch's: the two masks are disjoint (darshana's rule for live signalfds),
 # and the guard must survive the resize watch failing to set up.
 #
-# ⚠ Inherited by children. A blocked mask survives fork + execve, and the LSP
-# server is spawned (lazily, mid-session) by the cyim-lsp bundle's own
-# fork / execve with no hook between the two — so it starts with SIGPIPE and
-# SIGWINCH blocked. cyim cannot unblock in the child, and closing the guard
-# around the spawn would re-expose the editor during the very handshake write
-# that races a server dying at start-up. Recorded in roadmap.md § Dependency
-# notes; the fix belongs in the bundle's spawn (reset the child's mask before
-# execve, as the cyrius 6.7.9 stdlib exec family now does).
+# A blocked mask survives fork + execve, so every signal cyim blocks would be
+# blocked in the language server too. cyim-lsp clears the mask in the child
+# before it runs the server, since 1.5.6. From 1.10.0 to 1.13.2 the server
+# started with SIGWINCH blocked, and from 1.11.0 with SIGPIPE too.
 
 # Block SIGPIPE behind a signalfd. Returns the fd, or -1 when the guard could
 # not be set up — SIGPIPE then keeps its default action, as before 1.11.0.
@@ -298,7 +278,7 @@ fn print_help() {
     _cli_out("--grep/--grepfiles/--replace[-all]/--replace-files[-all]: ", 58);
     _help_line("pattern is a regex. Flavors:\n");
     _help_line("                                ere   POSIX-ERE-ish (cyrius stdlib Pike NFA)\n");
-    _help_line("                                bre   POSIX-BRE (\\+, \\? are GNU exts)\n");
+    _help_line("                                bre   POSIX-BRE with GNU's \\+ \\? \\| \\w \\b\n");
     _help_line("                                re2   Google RE2 (linear-time; no backrefs)\n");
     _help_line("                                pcre  PCRE-style (\\d, \\w, lookaround)\n");
     _help_line("                                vim   vim-regex (\\v very-magic, \\V no-magic)\n");
@@ -306,7 +286,8 @@ fn print_help() {
     _help_line("                                      0=exact, 1=one edit, etc.; tight span via min-distance\n");
     _help_line("                                      walk over candidate lengths, ties broken to smallest L)\n");
     _help_line("       --fuzzy-edits=<n>   on --regex=fuzzy: max Levenshtein distance (0=exact)\n");
-    _help_line("                              Note: backreferences (\\1) deferred per niyama v1.\n");   #skip-lint: help text quoting roadmap.md § Deferred in-source notes
+    _help_line("                           Backreferences (\\1 to \\9) in a pattern: bre and pcre only.\n");
+    _help_line("                           NEW is literal text in every flavor.\n");
     return 0;
 }
 
@@ -391,7 +372,10 @@ fn run_headless(file_path) {
 #
 # All TTY state changes wrap the loop — alt-screen + raw on entry, cooked +
 # alt-screen-off on exit — and quit and EOF fall through to the same teardown,
-# which is what stops a crash-free exit leaving the terminal in raw mode.
+# which is what stops a crash-free exit leaving the terminal in raw mode. A
+# SIGHUP, SIGINT or SIGTERM from outside does not come back here: its handler
+# (src/tty.cyr, since 1.14.0) gives the terminal back and ends cyim. Unsaved
+# changes are lost then: there is nobody to ask.
 fn run_editor(file_path) {
     var b = buf_new();
     var lang = "plain";
@@ -426,6 +410,10 @@ fn run_editor(file_path) {
     # agnos has no termios raw mode (darshana's tty_raw returns -1) — its
     # per-key channel is kbscan#42 (see src/agnos_kbd.cyr), which needs no
     # setup, so skip the tty_raw gate there. Other targets require it.
+    #
+    # The signals that end cyim are caught first, so none can fall between raw
+    # mode and its handler (BUG-010).
+    _exit_catch();
     #ifndef CYRIUS_TARGET_AGNOS
     if (tty_raw(0) < 0) {
         syscall(1, 2, "cyim: stdin is not a TTY\n", 25);
@@ -434,6 +422,7 @@ fn run_editor(file_path) {
     #endif
     # Before the first write to fd 1, so the whole session is covered.
     var pfd = _pipe_guard_open();
+    _exit_alt = 1;
     tty_alt_enter();
 
     # Screen grid, from the terminal itself (v1.10.0). Before this, only agnos
@@ -518,12 +507,7 @@ fn run_editor(file_path) {
                 }
             }
             if (nr > 0) {
-                #ifdef CYRIUS_ARCH_AARCH64
-                var ready = load64(&evbuf + 8);
-                #endif
-                #ifndef CYRIUS_ARCH_AARCH64
-                var ready = load64(&evbuf + 4);
-                #endif
+                var ready = epoll_event_data(&evbuf);
                 if (ready == wfd) {
                     # A resize. Consume the signal (darshana's tty_read_signal
                     # reads the signalfd_siginfo record cyim used to read by
@@ -577,6 +561,7 @@ fn run_editor(file_path) {
     tty_cooked();                     # 1. termios first (a no-op on agnos)
     tty_alt_leave();                  # 3. back to the main screen
     tty_sgr_reset();                  # 4. cyim sets colours, so clear them
+    _exit_alt = 0;                    #    a signal from here on only ends cyim
     _resize_watch_close(epfd, wfd);   # 5. signalfds last — the resize watch,
     _pipe_guard_close(pfd);           #    then the SIGPIPE guard (drained first)
     return 0;

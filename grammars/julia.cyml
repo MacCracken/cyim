@@ -1,48 +1,27 @@
 # julia — Julia tokenizer grammar
 #
-# Rule scheme per ADR 0005. Julia is a multi-paradigm language
-# heavy on scientific computing. Tokenizer surface:
+# Rule scheme per ADR 0005. Stand-in corpus (ADR 0006):
+# tests/corpus/concept.jl — vidya ships no Julia sample.
 #
-#   - `#` line comments. `#= ... =#` block comments (nestable
-#     in spec; we treat as flat — see Known gaps).
-#   - Strings: `"..."` with `$var` / `$(expr)` interpolation
-#     and `\` escapes; `"""..."""` triple-quoted multi-line
-#     strings — must longest-match before single `"..."`.
-#   - Char literals: `'a'`, `'∀'`, `'é'`. ADR 0010's
-#     char_literal default. Julia chars are full Unicode code
-#     points (4 bytes UTF-8 max), so the char-literal scanner
-#     accepts the multi-byte body.
-#   - Macros: `@show`, `@time`, `@inbounds`. `@` is in
-#     ident_start so `@time` tokenizes as one ident.
-#   - Symbols: `:foo`, `:(expr)`. `:foo` tokenizes as `:` punct
-#     + ident; theme can re-pair.
-#   - Method names ending in `!`: `push!`, `sort!`, `pop!`.
-#     `!` is in ident_cont so the whole name is one token.
-#   - Type annotations: `x::Int64`, `f(x::Float32) -> Float32`.
-#     `::` is in operators.
-#   - Range: `1:10` — `:` is punctuation; tokenizes as
-#     `1`, `:`, `10`. Theme can re-pair.
-#   - Pipe: `|>` and `<|`. Pair / Function-arrow: `=>` / `->`.
+#   - `#` line comments and `#= … =#` block comments; a line comment's
+#     token includes its line break.
+#   - Strings `"…"`, `"""…"""` and commands `` `…` ``, a backslash escaping
+#     the quote in each; `$x` and `$(…)` stay inside the string (ADR 0003).
+#     Base's string macros `raw"…"`, `r"…"`, `b"…"`, `v"…"` are one string
+#     with their prefix (ADR 0027); any other (`L"…"`) is ident + string.
+#   - Character literals `'a'`, `'∀'` (ADR 0010); any other `'` is the
+#     adjoint operator (`A'`).
+#   - `@` starts an identifier (`@time`) and `!` continues one (`push!`).
+#     A symbol `:foo` is `:` + ident, a range `1:10` number `:` number.
 #
-# Stand-in corpus per [ADR 0006](../docs/adr/0006-standin-corpus-policy.md):
-# `tests/corpus/concept.jl` exercises functions, structs,
-# control flow, broadcasting, comprehensions, macros.
-#
-# Known gaps:
-#   - **Nested block comments** `#= a #= b =# c =#`. Spec says
-#     they nest; our pair scanner is greedy and closes at the
-#     first `=#`. Outer `c =#` becomes stray tokens. haskell,
-#     ocaml, rust, swift and lean document the same nesting
-#     limit. Documented; revisit if a corpus surfaces real
-#     nesting.
-#   - **Unicode operators** like `≠`, `≤`, `≥`, `∈`, `∪`. Tokenize
-#     as TK_IDENT (since unicode_ident=true). Theme can re-pair
-#     by token text.
-#   - **String interpolation** `$var` / `$(expr)` — body
-#     tokenizes as part of the surrounding string.
-#   - **String macros** beyond Base's `raw` / `r` / `b` / `v` (which
-#     join their string since 2.9.3) — `html"…"`, `L"…"` and the like
-#     tokenize as ident + string.
+# Known limits:
+#   - Block comments nest in Julia; here the first `=#` closes them.
+#   - Non-ASCII operators (`≤`, `∈`, `∪`) are identifiers.
+#   - `n!=0` without spaces is `n!` `=` `0`.
+#   - A trailing-dot float (`1.`) and a Float32 literal (`1f0`) split.
+#   - An adjoint with another `'` two bytes on opens a character literal:
+#     `(A')'` holds `')'`, `x'y'` holds `'y'`.
+#   - A quote inside `$(…)` ends the string early: `"$(f("x"))"`.
 
 [grammar]
 name = "julia"
@@ -63,7 +42,7 @@ number_0x      = true
 number_0b      = true
 number_0o      = true
 number_float   = true      # `1.5`, `1e5`, `2.5e-3` as one number (ADR 0026)
-number_lead_dot = true    # `.5` (ADR 0026, 2.9.7)
+number_lead_dot = true    # `.5`
 number_separator = "_"    # `1_000` (ADR 0026)
 
 special_vars = false
@@ -71,25 +50,22 @@ special_vars = false
 unicode_ident = true
 char_literal  = true
 
-# Non-standard string literals — `raw"…"`, `r"…"` (regex), `b"…"` (bytes),
-# `v"…"` (version) — are one string token with their prefix (2.9.3, ADR
-# 0027). Plain prefixes, not raw ones: in all of them `\"` is an escaped
-# quote (the manual's "quotation marks still must be escaped"), which is
-# how the pair rule's escape already ends them. Any identifier touching
-# a `"` calls a string macro in Julia; only Base's are declared.
+# Plain prefixes, not raw ones: in all of them `\"` is an escaped quote
+# (the manual: "quotation marks still must be escaped").
 string_prefixes = ["b", "r", "raw", "v"]
 
 operators = [
     "===", "!==",
     "==", "!=", "<=", ">=",
-    ">>>", "<<", ">>",   # `>>>` first — first match wins (2.5.2 audit P2-7)
+    ">>>=", "<<=", ">>=",
+    ">>>", "<<", ">>",
     "&&", "||",
     "|>", "<|",
     "->", "=>",
-    "+=", "-=", "*=", "/=", "%=", "^=",
+    "//=", "+=", "-=", "*=", "/=", "%=", "^=", "|=", "&=",
     "//",
     "...",
-    "::",
+    "::", "<:", ">:",
     "=", "+", "-", "*", "/", "%", "^",
     "&", "|", "~", "!",
     "<", ">", "?",
@@ -108,12 +84,9 @@ punctuation = [
 
 # ── Rules ──────────────────────────────────────────────────────────
 
-# Block comment `#= ... =#` and line comment `#`. Both
-# expressed as pair rules so the longer `#=` start wins over
-# `#` — line rules run at scanner step 2 (before step 3 pair
-# rules), so a line-rule `#` would otherwise eat the first
-# byte of `#=`. Same pair-vs-line-prefix collision as Lua's
-# `--` / `--[[`. See architecture note 003.
+# Block comment `#= … =#` and line comment `#`: both are pair rules, the
+# longer start first. Line rules run before pair rules, so a `#` line
+# rule would claim every `#=` (architecture note 003).
 [[rules]]
 kind = "comment"
 match = "pair"
@@ -128,13 +101,13 @@ start = "#"
 end = "\n"
 
 
-# Triple-quoted string `"""..."""`. MUST come before the
-# single-quoted pair so the 3-byte start wins on longest-match.
+# Triple-quoted string, ahead of `"…"` so the longer start wins.
 [[rules]]
 kind = "string"
 match = "pair"
 start = "\"\"\""
 end = "\"\"\""
+escape = "\\"
 
 
 # Double-quoted string.
@@ -146,9 +119,7 @@ end = "\""
 escape = "\\"
 
 
-# Backtick command literal. Julia uses `cmd args` to construct
-# a Cmd object for shelling out (like Ruby's `cmd` syntax).
-# Treated as TK_STRING — the inner content is shell-shaped.
+# Backtick command literal: a string.
 [[rules]]
 kind = "string"
 match = "pair"
@@ -178,8 +149,6 @@ words = [
     "true", "false", "nothing", "missing",
     # Membership / type-testing operators (alphabetic)
     "in", "isa", "as",
-    # Logical (Julia accepts `&&` / `||` operators too)
-    "and", "or", "not",
     # FFI
     "ccall",
 ]

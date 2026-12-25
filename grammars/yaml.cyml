@@ -22,6 +22,12 @@
 #     minus signs.
 #   - Tags `!!str` / `!foo`. Emitted as operator(!) + operator(!) +
 #     ident, or operator(!) + ident.
+#   - Quotes inside a plain or block scalar. A quote opens a string only
+#     where a quoted scalar can begin, or after `(` / `=` as in the shell
+#     text of `run:` keys; any other quote (`It's`, `5" disk`) is a
+#     punctuation token. So a string glued to a word (`r'x: '`) is
+#     missed, and where its closer follows one of those bytes the closer
+#     opens one; separators in single quotes (`-F','`) are listed as tokens.
 #   - Floats (`3.14`) and timestamps (`2001-12-14t21:59:43Z`) are
 #     one number since 2.7.0 (ADR 0026); `1.2.3` is `1.2` `.` `3`.
 
@@ -64,30 +70,45 @@ operators = [
     "=", "/", "%", "@", "~", "^",
     # Plain (unquoted) scalars are near-arbitrary text. `$` is
     # everywhere in CI YAML (`$HOME`, `${VAR}`), backticks show up
-    # in prose values, and `\` in Windows paths.
-    "$", "\\", "`",
+    # in prose values, and `\` in Windows paths. `#` inside a word
+    # (`http://x/#frag`) is text; the comment rule takes the others.
+    "$", "\\", "`", "#",
 ]
 
 # YAML's structural punctuation. Flow style mirrors JSON; the rest
-# are characters common in unquoted plain-scalar text.
+# are characters common in unquoted plain-scalar text — the quotes too,
+# where they do not open a quoted scalar.
 punctuation = [
     "[", "]", "{", "}", "(", ")",
     ",", ":", ";", ".",
+    # A separator in single quotes right after a word (`cut -d',' -f1`) is
+    # one token, or its second quote, after a byte that a string may follow,
+    # would open one that runs over the lines below. Not `" "`, `': '` or
+    # `''`: those are at least as often the end of one string and the start
+    # of the next (`cp dir/"$a" "$b"`, `'don'\''t'`).
+    "' '", "','", "':'", "'='",
+    "\"", "'",
 ]
 
 
 # ── Rules ──────────────────────────────────────────────────────────
 
+# YAML 1.2 §6.6: a comment is separated from other tokens by white space.
 [[rules]]
 kind = "comment"
 match = "line"
 start = "#"
+start_after = " \t\n\r"
 
 
+# A quoted scalar begins a node: at a line's start, after a blank, or
+# after a flow indicator. The single-quoted form writes a quote inside it
+# as `''`, which reads as two strings side by side, so `'` may follow `'`.
 [[rules]]
 kind = "string"
 match = "pair"
 start = "\""
+start_after = " \t\n\r[{,:(="
 end = "\""
 escape = "\\"
 
@@ -96,12 +117,18 @@ escape = "\\"
 kind = "string"
 match = "pair"
 start = "'"
+start_after = " \t\n\r[{,:(='"
 end = "'"
 
 
+# The core schema's literals in their three spellings (YAML 1.2 §10.3.2:
+# `tRUE` is a plain string). YAML 1.1's yes / no / on / off only in lower
+# case: capitalised they are the first word of a sentence far more often
+# (`name: No undefined functions`).
 [[rules]]
 kind = "keyword"
 match = "words"
 words = [
     "true", "false", "null", "yes", "no", "on", "off",
+    "True", "False", "Null", "TRUE", "FALSE", "NULL",
 ]

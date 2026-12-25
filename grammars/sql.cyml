@@ -15,26 +15,23 @@
 # beyond what's necessary to exercise CTEs, window functions,
 # CASE expressions, and the case-insensitive keyword path.
 #
-# Dialect notes (not exhaustive):
-#   - PostgreSQL adds `RETURNING`, `LATERAL`, dollar-quoted
-#     strings (`$tag$ … $tag$`), and a wider type vocabulary.
-#     Could be a fork (`grammars/postgresql.cyml`) if real PG
-#     corpora surface enough delta.
-#   - MySQL `#` line comments alongside `--`. Add to a
-#     `grammars/mysql.cyml` fork if needed. (Backtick-quoted
-#     identifiers are handled in the baseline as of 2.3.2 — they
-#     were emitting error tokens, see ADR 0020.)
-#   - SQLite is closest to ANSI but adds `PRAGMA` directives;
-#     fork as needed.
-#   - T-SQL has `BEGIN`/`END` blocks and `GO` batch separators
-#     plus `[]`-quoted identifiers; fork as needed.
+# The keywords are SQL-92's core plus what the common dialects share.
+# Dialect syntax that is read: PostgreSQL's `E'…'` strings, `RETURNING`,
+# `::` and the JSON and containment operators, MySQL's and SQLite's
+# backtick names, `N'…'`. Words only one dialect reserves (PostgreSQL's
+# `LATERAL`, SQLite's `PRAGMA`, T-SQL's `GO`) are identifiers.
 #
-# Known gaps (not triggered by the stand-in):
-#   - Dollar-quoted strings (PostgreSQL `$$ … $$`, `$tag$ … $tag$`).
-#     A tagged closer, the shape ADR 0030's inline heredoc rule
-#     gives C++ `R"d(…)d"`; not declared here.
-#   - Floats and scientific notation (`1.5e3`) are one number since
-#     2.7.0 (ADR 0026); `.5` and `1.` since 2.9.7.
+# Known limits:
+#   - PostgreSQL dollar quotes (`$$ … $$`, `$tag$ … $tag$`): the marks
+#     are `$` operators and the body is read as SQL, so an apostrophe in
+#     `$$it's$$` opens a string.
+#   - MySQL reads `\'` as an escaped quote in every string; here only an
+#     `E'…'` does, and `'it\'s'` closes at it.
+#   - MySQL's `#` is an operator, not a comment (see `operators`).
+#   - A doubled quote splits its string in two: `'it''s'` is `'it'` and
+#     `'s'`, together the same bytes. The half after `E'a''` has no
+#     escapes, so a `\'` in it closes it.
+#   - T-SQL's `[order]` is a bracket, a word and a bracket.
 
 [grammar]
 name = "sql"
@@ -69,10 +66,14 @@ case_insensitive_keywords = true
 
 # Operators in longest-match order. SQL-specific: `<>` (not
 # equal, ANSI-preferred over `!=`), `||` (string concat), `::`
-# (PostgreSQL cast), plus the standard comparison and
-# arithmetic set.
+# (PostgreSQL cast), `->` / `->>` (JSON access: SQLite, MySQL,
+# PostgreSQL), `#>` / `#>>` / `@>` / `<@` (PostgreSQL), `<=>`
+# (MySQL), `:=` and `=>` (assignment and named arguments), plus the
+# standard comparison and arithmetic set.
 operators = [
+    "->>", "#>>", "<=>",
     "<<=", ">>=",
+    "->", "#>", "@>", "<@", ":=", "=>",
     "<<", ">>",
     "&&", "||",
     "==", "!=", "<=", ">=", "<>",
@@ -114,12 +115,28 @@ start = "/*"
 end = "*/"
 
 
-# Single-quoted string literals. SQL escape for embedded quote
-# is doubling (`'it''s'`), not backslash; the pair-rule scanner
-# closes at the first `'`, so `'it''s'` tokenizes as
-# `'it'` + `'s'` (two strings). Cosmetic gap; coverage holds.
-# A future ADR could add a `paired_escape` rule shape for the
-# doubling form.
+# PostgreSQL escape strings: in `E'it\'s'` a backslash escapes the byte
+# after it. A pair rule opens only at a token's start, so a name that
+# ends in `E` opens nothing.
+[[rules]]
+kind = "string"
+match = "pair"
+start = "E'"
+end = "'"
+escape = "\\"
+
+
+[[rules]]
+kind = "string"
+match = "pair"
+start = "e'"
+end = "'"
+escape = "\\"
+
+
+# Single-quoted string literals. A backslash is an ordinary byte in
+# standard SQL; a quote inside is doubled, which splits the token (Known
+# limits).
 [[rules]]
 kind = "string"
 match = "pair"
@@ -146,13 +163,13 @@ words = [
     "CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME",
     "TABLE", "VIEW", "INDEX", "TRIGGER", "FUNCTION",
     "PROCEDURE", "DATABASE", "SCHEMA", "SEQUENCE",
-    "DOMAIN", "TYPE",
+    "DOMAIN", "TYPE", "ADD", "COLUMN", "TEMPORARY",
     # DML
     "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE",
     "VALUES", "INTO", "FROM", "WHERE", "GROUP", "BY",
     "HAVING", "ORDER", "ASC", "DESC", "NULLS", "FIRST",
     "LAST", "LIMIT", "OFFSET", "FETCH", "ROWS", "ROW",
-    "ONLY",
+    "ONLY", "FOR", "RETURNING", "EXPLAIN",
     # Set ops
     "UNION", "INTERSECT", "EXCEPT", "ALL", "DISTINCT",
     # Joins
@@ -170,7 +187,7 @@ words = [
     "CASE", "WHEN", "THEN", "ELSE", "END",
     # Boolean / set membership
     "AND", "OR", "NOT", "IN", "EXISTS", "BETWEEN",
-    "LIKE", "ILIKE", "IS", "ANY", "SOME",
+    "LIKE", "ILIKE", "ESCAPE", "COLLATE", "IS", "ANY", "SOME",
     # Transactions
     "BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT",
     "TRANSACTION", "ISOLATION", "LEVEL", "READ", "WRITE",

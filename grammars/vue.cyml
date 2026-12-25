@@ -33,6 +33,10 @@
 #     so attribute-bearing forms fall back to plain HTML
 #     tokenization. Same documented limitation as
 #     ADR 0013 §When to revisit.
+#   - **Quotes in text**: one after a blank or `=([{,:+|&<` opens a string,
+#     so `rock 'n' roll` holds one, and a quote there with no partner
+#     (`'tis`) runs to the next. After `?` and `!` none opens — text
+#     ends there (`"Why?" he`) — so an unspaced `ok?'a':b` has none.
 #   - **Custom elements** (`<my-component>`). HTML5-compatible;
 #     tokenize as plain idents. Same as html grammar.
 
@@ -80,7 +84,12 @@ operators = [
 
 punctuation = [
     "(", ")", "[", "]", "{", "}",
+    # The end of quoted dialogue (`<p>"Well," he said`): that quote would
+    # open a string after its comma.
+    ",\" \"", ",\" ",
     ";", ",", ":", ".",
+    # A quote in text (`Don't`, `5" disk`) is an ordinary character.
+    "\"", "'",
 ]
 
 
@@ -123,10 +132,14 @@ start = "<!--"
 end = "-->"
 
 
+# Attribute values and the strings of template expressions
+# (`{{ ok ? 'a' : 'b' }}`). A quote right after a word or a digit is text —
+# `Don't`, `5" disk` — and must not swallow the blocks after it.
 [[rules]]
 kind = "string"
 match = "pair"
 start = "\""
+start_after = "= \t\r\n([{,:+|&<"
 end = "\""
 
 
@@ -134,4 +147,5 @@ end = "\""
 kind = "string"
 match = "pair"
 start = "'"
+start_after = "= \t\r\n([{,:+|&<"
 end = "'"

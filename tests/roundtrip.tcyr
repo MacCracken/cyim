@@ -178,8 +178,266 @@ fn main() {
     xunlink(lp);
     xunlink(hp);
 
+    test_xattr_path();
+    test_read_only();
+
     return assert_summary();
 }
 
+# Little-endian store of one POSIX ACL entry (tag, permissions, id), the
+# record the kernel's `system.posix_acl_*` attributes hold after a 4-byte
+# version. Returns the offset after it.
+fn acl_entry(acl, at, tag, perm, id): i64 {
+    store16(acl + at, tag);
+    store16(acl + at + 2, perm);
+    store32(acl + at + 4, id);
+    return at + 8;
+}
+
+# An ACL for `rw-r--r--` that also gives user 65534 the permission bits
+# `uperm`. Returns its size.
+fn acl_build(acl, uperm): i64 {
+    store32(acl, 2);                                        # version
+    var at = acl_entry(acl, 4, 0x01, 6, 0xFFFFFFFF);        # user::rw-
+    at = acl_entry(acl, at, 0x02, uperm, 65534);            # user:65534:<uperm>
+    at = acl_entry(acl, at, 0x04, 4, 0xFFFFFFFF);           # group::r--
+    at = acl_entry(acl, at, 0x10, 4, 0xFFFFFFFF);           # mask::r--
+    return acl_entry(acl, at, 0x20, 4, 0xFFFFFFFF);         # other::r--
+}
+
+# Save 5 bytes over `path` and report which path the save took: 1 = atomic,
+# 0 = in place. -1 when it failed, or when the file does not hold them after.
+fn xattr_save(path): i64 {
+    var b = buf_new();
+    buf_insert(b, "saved", 5);
+    if (buf_save_file(b, path) != 5) { return 0 - 1; }
+    var r = buf_new();
+    if (buf_load_file(r, path) != 5) { return 0 - 1; }
+    if (buf_get(r, 0) != 115) { return 0 - 1; }
+    return buf_save_was_atomic();
+}
+
+# `path`'s permission bits, or -1.
+fn mode_of(path): i64 {
+    var st[144];
+    if (xstat(path, &st) != 0) { return 0 - 1; }
+    return load32(&st + STAT_MODE) & 0xFFF;
+}
+
+# The descriptor the next open gets.
+fn next_fd(): i64 {
+    var fd = file_open("/dev/null", O_RDONLY, 0);
+    file_close(fd);
+    return fd;
+}
+
+# Condition (7) must not make a file unsaveable. A read-only file of the user's
+# own was always saved, by the rename.
+fn test_read_only(): i64 {
+    test_group("ADR 0006 — a read-only file under condition 7");
+
+    # Longer than what xattr_save writes, so a file that is not cut shows.
+    var p = "build/test-ro.txt";
+    xunlink(p);
+    var b = buf_new();
+    buf_insert(b, "a longer text\n", 14);
+    assert_eq(buf_save_file(b, p), 14, "fixture created");
+    assert_eq(sys_chmod(p, 0x124), 0, "mode 0444 set");
+    assert_eq(xattr_save(p), 1, "read-only, no attribute: the ATOMIC path");
+    assert_eq(mode_of(p), 0x124, "still 0444");
+
+    assert_eq(sys_chmod(p, 0x1A4), 0, "mode 0644 set");
+    if (sys_setxattr(p, "user.cyim", "v1", 2, 0) < 0) {
+        assert_skip("a read-only file with an attribute: this filesystem has none");
+        xunlink(p);
+        return 0;
+    }
+    assert_eq(buf_save_file(b, p), 14, "the longer text again");
+    assert_eq(sys_chmod(p, 0x124), 0, "mode 0444 set again");
+    var free = next_fd();
+    assert_eq(xattr_save(p), 0, "read-only, with an attribute: saved IN PLACE");
+    assert_eq(mode_of(p), 0x124, "still 0444");
+    assert_eq(sys_getxattr(p, "user.cyim", 0, 0), 2, "the attribute is still there");
+    assert_eq(sys_chmod(p, 0x1A4), 0, "mode 0644 set");
+    assert_eq(xattr_save(p), 0, "and writable: saved IN PLACE too");
+    assert_eq(next_fd(), free, "neither save left a descriptor open");
+    assert_eq(sys_chmod(p, 0x124), 0, "mode 0444 set back");
+
+    # A hardlinked file is not under condition 7: there the rename was never
+    # possible, and a read-only one is refused as before.
+    var l = "build/test-ro-link.txt";
+    xunlink(l);
+    assert_eq(xlink(p, l), 0, "second name created");
+    if (sys_geteuid() == 0) {
+        assert_skip("a refused write: root may write anything");
+    } else {
+        assert_eq(xattr_save(p), 0 - 1, "read-only with two names: refused");
+        assert_eq(mode_of(p), 0x124, "still 0444");
+        var r = buf_new();
+        assert_eq(buf_load_file(r, p), 5, "and nothing lost");
+    }
+    xunlink(l);
+    xunlink(p);
+
+    # What can go wrong when the write bit is lent.
+    assert_eq(_buf_open_read_only("build/no-such-file", 0x124) < 0, 1, "no such file");
+    var d = "build/test-ro-dir";
+    xrmdir(d);
+    assert_eq(xmkdir(d, 0x16D), 0, "directory fixture created, mode 0555");
+    assert_eq(_buf_open_read_only(d, 0x16D) < 0, 1, "a directory cannot be opened for writing");
+    assert_eq(mode_of(d), 0x16D, "and the write bit is taken back");
+    assert_eq(xrmdir(d), 0, "directory fixture removed");
+    refused_seal(2, 0x124, "a file that cannot be cut");    # F_SEAL_SHRINK
+    # F_SEAL_EXEC: the x bits, which 0644 has not and 0555 has, stay as they are.
+    refused_seal(0x20, 0x16D, "a file whose mode cannot be set back");
+    return 0;
+}
+
+# `_buf_open_read_only`, told that the mode is `mode`, on a memory file of mode
+# 0644 with `seal` on it: it opens for writing, but one of the later steps is
+# not allowed.
+fn refused_seal(seal, mode, what): i64 {
+    var fd = sys_memfd_create("cyim-test", 2);              # 2 = MFD_ALLOW_SEALING
+    file_write(fd, "whole", 5);
+    sys_fchmod(fd, 0x1A4);
+    if (sys_fcntl(fd, 1033, seal) != 0) {                   # F_ADD_SEALS
+        assert_skip(what);
+        file_close(fd);
+        return 0;
+    }
+    var link[32];
+    var at = 0;
+    var dir = "/proc/self/fd/";
+    while (at < strlen(dir)) { store8(&link + at, load8(dir + at)); at = at + 1; }
+    store8(&link + _buf_append_dec(&link, at, fd), 0);
+    var free = next_fd();
+    assert_eq(_buf_open_read_only(&link, mode) < 0, 1, what);
+    assert_eq(next_fd(), free, "and no descriptor left open");
+    file_close(fd);
+    return 0;
+}
+
+# Condition (7), 1.14.0: a rename drops the extended attributes the temp does
+# not have, and brings in the ones only the temp has.
+fn test_xattr_path(): i64 {
+    test_group("ADR 0006 — extended attributes (condition 7)");
+
+    # No attributes there at all, against an answer that says nothing.
+    assert_eq(_buf_xattr_len_of(0 - 95), 0, "a filesystem without attributes has none");
+    assert_eq(_buf_xattr_len_of(0 - 38), 0, "a kernel without the call has none");
+    assert_eq(_buf_xattr_len_of(0 - 78), 0, "macOS, where the stdlib declines, has none");
+    assert_eq(_buf_xattr_len_of(0 - 13), 0 - 13, "a refusal stays an error");
+    assert_eq(_buf_same_xattrs("build/no-such-file", "build/no-such-file"), 0, "unreadable is not the same");
+
+    var up = "build/test-xattr-user.txt";
+    xunlink(up);
+    assert_eq(xattr_save(up), 1, "no attributes: the ATOMIC path");
+    if (sys_setxattr(up, "user.cyim", "v1", 2, 0) < 0) {
+        assert_skip("extended attributes: this filesystem has none");
+        xunlink(up);
+        return 0;
+    }
+    assert_eq(xattr_save(up), 0, "a user attribute: the IN-PLACE path");
+    var val[8];
+    assert_eq(sys_getxattr(up, "user.cyim", &val, 8), 2, "the attribute is still there");
+    assert_eq(load8(&val + 1), 49, "with its value");
+    xunlink(up);
+
+    # The size of the kernel's own `system.posix_acl_access` value: a 4-byte
+    # version and five 8-byte entries.
+    var acl[64];
+    var an = acl_build(&acl, 4);
+    assert_eq(an, 44, "ACL fixture size");
+    var fp = "build/test-xattr-acl.txt";
+    xunlink(fp);
+    assert_eq(xattr_save(fp), 1, "ACL fixture created");
+    if (sys_setxattr(fp, "system.posix_acl_access", &acl, an, 0) < 0) {
+        assert_skip("POSIX ACLs: this filesystem has none");
+        xunlink(fp);
+        return 0;
+    }
+    assert_eq(xattr_save(fp), 0, "an ACL: the IN-PLACE path");
+    var got[64];
+    assert_eq(sys_getxattr(fp, "system.posix_acl_access", &got, 64), an, "the ACL is still there");
+    assert_eq(memeq(&got, &acl, an), 1, "byte for byte");
+    # The group bits of the mode are the ACL's mask: the mode lent and taken
+    # back must not change it.
+    assert_eq(sys_chmod(fp, 0x120), 0, "mode 0440 set");
+    sys_getxattr(fp, "system.posix_acl_access", &acl, 64);
+    assert_eq(xattr_save(fp), 0, "an ACL, read-only: the IN-PLACE path");
+    assert_eq(sys_getxattr(fp, "system.posix_acl_access", &got, 64), an, "the ACL is still there");
+    assert_eq(memeq(&got, &acl, an), 1, "byte for byte, its mask too");
+    acl_build(&acl, 4);
+    xunlink(fp);
+
+    # A directory with a default ACL. `old` is there before the directory gets
+    # it, so it has no ACL, and every new file has one.
+    var dir = "build/test-xattr-dir";
+    var old = "build/test-xattr-dir/old.txt";
+    var new = "build/test-xattr-dir/new.txt";
+    xunlink(old);
+    xunlink(new);
+    xrmdir(dir);
+    assert_eq(xmkdir(dir, 0x1ED), 0, "directory fixture created");
+    assert_eq(xattr_save(old), 1, "a file created without an ACL");
+    assert_eq(sys_setxattr(dir, "system.posix_acl_default", &acl, an, 0), 0, "default ACL set");
+    assert_eq(xattr_save(old), 0, "no ACL where a new file gets one: the IN-PLACE path");
+    assert_eq(sys_getxattr(old, "system.posix_acl_access", &got, 64) < 0, 1, "and it did not gain one");
+    assert_eq(sys_chmod(old, 0x124), 0, "mode 0444 set");
+    assert_eq(xattr_save(old), 0, "the same, read-only: the IN-PLACE path");
+    assert_eq(mode_of(old), 0x124, "still 0444");
+    assert_eq(sys_getxattr(old, "system.posix_acl_access", &got, 64) < 0, 1, "and still without an ACL");
+    assert_eq(sys_chmod(old, 0x1A4), 0, "mode 0644 set back");
+
+    assert_eq(xattr_save(new), 1, "a new file in that directory");
+    assert_eq(sys_getxattr(new, "system.posix_acl_access", &got, 64), an, "has the default ACL");
+    assert_eq(xattr_save(new), 1, "the ACL a new file gets anyway: the ATOMIC path");
+    assert_eq(sys_getxattr(new, "system.posix_acl_access", &got, 64), an, "and it still has it");
+
+    # The fchmod gives the temp's ACL the mask the target's has, so it has to
+    # come before the comparison.
+    assert_eq(sys_chmod(new, 0x180), 0, "mode 0600 set");
+    assert_eq(xattr_save(new), 1, "and with another mode too: the ATOMIC path");
+    assert_eq(sys_chmod(new, 0x1A4), 0, "mode 0644 set back");
+
+    # Same name, same size, one permission bit apart.
+    acl_build(&acl, 6);
+    assert_eq(sys_setxattr(new, "system.posix_acl_access", &acl, an, 0), 0, "a different ACL set");
+    assert_eq(xattr_save(new), 0, "the same attribute with another value: the IN-PLACE path");
+    assert_eq(sys_getxattr(new, "system.posix_acl_access", &got, 64), an, "its size");
+    assert_eq(memeq(&got, &acl, an), 1, "and its value are kept");
+
+    # Another name of the same length, so the two lists are equally long.
+    assert_eq(sys_removexattr(new, "system.posix_acl_access"), 0, "ACL removed");
+    assert_eq(sys_setxattr(new, "user.as-long-as-the-acl", &acl, an, 0), 0, "a name as long set");
+    assert_eq(xattr_save(new), 0, "another name with the same value: the IN-PLACE path");
+    assert_eq(sys_setxattr(new, "user.as-long-as-the-acl", &acl, 0, 0), 0, "emptied");
+    assert_eq(xattr_save(new), 0, "another name with an empty value: the IN-PLACE path");
+    # Write-only, so neither file's user attributes can be read: that is not
+    # the same as equal.
+    assert_eq(sys_chmod(new, 0x80), 0, "write-only set");
+    var wb = buf_new();
+    buf_insert(wb, "saved", 5);
+    assert_eq(buf_save_file(wb, new), 5, "a write-only file saves");
+    assert_eq(buf_save_was_atomic(), 0, "an attribute that cannot be read: the IN-PLACE path");
+
+    # Every attribute is compared, whichever one the filesystem lists first.
+    assert_eq(sys_chmod(new, 0x1A4), 0, "mode 0644 set back");
+    assert_eq(sys_setxattr(new, "user.as-long-as-the-acl", "1", 1, 0), 0, "first of two set");
+    assert_eq(sys_setxattr(new, "user.b", "2", 1, 0), 0, "second of two set");
+    assert_eq(sys_setxattr(old, "user.as-long-as-the-acl", "1", 1, 0), 0, "the same first");
+    assert_eq(sys_setxattr(old, "user.b", "3", 1, 0), 0, "another second");
+    assert_eq(_buf_same_xattrs(old, new), 0, "the second one differs");
+    assert_eq(sys_setxattr(old, "user.b", "2", 1, 0), 0, "the same second");
+    assert_eq(_buf_same_xattrs(old, new), 1, "both are the same");
+    assert_eq(sys_setxattr(old, "user.as-long-as-the-acl", "3", 1, 0), 0, "another first");
+    assert_eq(_buf_same_xattrs(old, new), 0, "the first one differs");
+
+    xunlink(old);
+    xunlink(new);
+    assert_eq(xrmdir(dir), 0, "and no temp was left behind");
+    return 0;
+}
+
 var exit_code = main();
-syscall(60, exit_code);
+syscall(SYS_EXIT, exit_code);

@@ -13,6 +13,37 @@ the source of truth for what's measured.
 
 ---
 
+## v1.14.0 — 2026-12-24 (old against new; not a re-baseline)
+
+The move from cyrius 6.7.18 to 6.7.24 and from vyakarana 2.10.0 to 2.10.2. Both
+benchmark programs were built at their own pin and run in turn, eight rounds,
+on one core of a machine that was busy with other work (load average about 60
+on 16 cores). The times are the fastest of the eight, so read them as ratios.
+The v1.12.3 table below stays the absolute baseline.
+
+| Bench | 1.13.2 | 1.14.0 | Δ |
+|---|---:|---:|---:|
+| `buf_fill_1MB` | 21.8 ms | 15.9 ms | −27 % |
+| `buf_fill_10MB` | 250 ms | 185 ms | −26 % |
+| `buf_fill_100MB` | 2.52 s | 1.89 s | −25 % |
+| `buf_move_10K_cycles_10MB` | 79.1 ms | 66.1 ms | −16 % |
+| `search_forward_10MB_worst_case` | 221 ms | 169 ms | −24 % |
+| `search_forward_10MB_worst_case_ic` | 349 ms | 257 ms | −26 % |
+| `render_build_line_80c_x1000` | 559 µs | 449 µs | −20 % |
+| `highlight_buf_1MB_cyrius` | 659 ms | 51.7 ms | −92 % |
+| `highlight_buf_cache_hit_x1000` | 27.7 µs | 20.1 µs | −28 % |
+| `view_frame_22rows_1MB_top_x10` | 112 ms | 95.1 ms | −15 % |
+| `view_frame_22rows_1MB_end_x10` | 182 ms | 149 ms | −18 % |
+| `view_lines_by_number_22rows_1MB_end_x10` | 2.07 s | 1.93 s | −7 % |
+
+- **Highlighting.** The 1 MB fixture is the line `hello world foo` over and
+  over, which flatters the new tokenizer. On real code, cyim's own
+  `src/cli.cyr` (112 KB), a full highlight takes 5.4 ms, 42 ms before (the
+  fastest of three alternating runs of ten).
+- `search_forward_10MB_best_case` is left out: it is below the timer's floor.
+
+---
+
 ## v1.13.1 — 2026-11-11 (new benches; not a re-baseline)
 
 1.13.1 gives each window a view that follows the cursor. Through 1.13.0 every

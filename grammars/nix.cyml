@@ -9,7 +9,8 @@
 #     interpolation) and `''...''` indented multi-line strings
 #     (Haskell-shaped, dedented at runtime, with `''$` and
 #     `'''` escapes).
-#   - Numbers: integers and floats only. No hex / binary / octal.
+#   - Numbers: integers and floats (`1.5`, `2.0e3`; `.5` splits). No
+#     hex / binary / octal.
 #   - Identifiers: `[A-Za-z_][A-Za-z0-9_'-]*`. Both `'` (prime,
 #     from Haskell influence — `iter'`, `prev'`) and `-`
 #     (kebab-case — `nixpkgs-unstable`, `home-manager`) are
@@ -23,7 +24,9 @@
 #     - `++` — list concatenation.
 #     - `->` — boolean implication.
 #     - `?` — has-attribute test.
-#     - `@` — "as" pattern in function args (`{ pkgs, ... }@args:`).
+#     - `@` — "as" pattern in function args (`{ pkgs, ... }@args:`),
+#       `...` — more arguments allowed.
+#     - `|>` / `<|` — pipes (an experimental feature of Nix).
 #   - Punctuation: brackets, `;`, `,`, `:`, `.` (attribute
 #     access).
 #
@@ -32,19 +35,21 @@
 # inherit, recursive sets, with-scope, both string forms, both
 # comment forms, lambdas with set destructuring.
 #
-# Known gaps (corpus doesn't trigger; documented for future
-# iterations):
+# Known limits:
+#   - **Indented-string escapes** `''${` (a literal `${`), `'''` (a
+#     literal `''`) and `''\n`. The string ends at the escape's `''`;
+#     its real closer then opens a string over the code after it, up
+#     to the next `''`. Shell variables in a build phase are written
+#     `''${VAR}`, so this is ordinary code. A pair rule cannot say
+#     that its end does not count before some bytes.
 #   - **String interpolation** `${expr}`. Interior bytes
-#     tokenize as part of the surrounding string. Same trade-
-#     off as Vue / JS template literals.
+#     tokenize as part of the surrounding string, so a quote inside
+#     (`"${f "x"}"`) splits it. Same trade-off as Vue / JS template
+#     literals.
 #   - **Path literals** `./foo`, `~/cfg`, `/abs/path`,
 #     `<nixpkgs>`. Tokenize as separate punct + ident
 #     pieces — coverage holds; theme can re-pair on token
 #     adjacency.
-#   - **Indented-string escape sequences** `''$` / `'''` /
-#     `''\n`. The pair scanner closes at the first plain
-#     `''`; for our typical use case this is fine but a
-#     pathological doubled-`''` inside a body would break.
 #   - **URL literals** `https://foo`. Tokenize as schema
 #     ident + `:` + `//` op + path-shaped tail. Theme can
 #     re-pair.
@@ -66,10 +71,8 @@ number_decimal = true
 number_0x      = false
 number_0b      = false
 number_0o      = false
-# Nix floats are `digits.digits` with an optional exponent — `1.5`,
-# `2.0e3` one number since 2.9.1 (ADR 0026; 2.7.0 left nix out with no
-# reason recorded). An attribute path cannot start with a digit, so
-# `a.1.5` never arises; `.5` is a known gap (ADR 0026).
+# Nix floats are `digits.digits` with an optional exponent (ADR 0026).
+# An attribute path cannot start with a digit, so `a.1.5` never arises.
 number_float   = true
 
 special_vars = false
@@ -82,12 +85,15 @@ char_literal  = false
 #   `->` — implication.
 #   `?`  — has-attribute test (`set ? path`).
 #   `@`  — `@`-pattern in function args.
+#   `...` — more arguments (`{ pkgs, ... }`).
+#   `|>` `<|` — pipes; a lone `|` has no meaning.
 #   `$`  — start of `${...}` interpolation; outside a string it
 #          tokenizes as a 1-byte op (inside one, the whole
 #          interpolation stays part of the string token — see
 #          Known gaps).
 operators = [
-    "//", "++", "->",
+    "...",
+    "//", "++", "->", "|>", "<|",
     "==", "!=", "<=", ">=",
     "&&", "||",
     "=", "+", "-", "*", "/",
@@ -123,10 +129,8 @@ match = "line"
 start = "#"
 
 
-# Indented multi-line string `''...''`. Pair rule with 2-byte
-# start/end. The scanner is greedy — closes at the first plain
-# `''`. Documented limitation: pathological `'''` (escape
-# sequence) inside a body would close early.
+# Indented multi-line string `''...''`. Closes at the first `''`,
+# an escape's included (Known limits).
 [[rules]]
 kind = "string"
 match = "pair"

@@ -567,6 +567,54 @@ fn _buf_save_can_rename(path, mode_slot) {
     #endif
 }
 
+# Bytes in the list of `path`'s extended attribute names: 0 when it has none,
+# a negative errno when it cannot be read.
+fn _buf_xattr_len(path) { return _buf_xattr_len_of(sys_listxattr(path, 0, 0)); }
+
+# `_buf_xattr_len` for a listxattr answer `n`. A filesystem or a platform
+# without extended attributes counts as a file that has none. Split out so the
+# tests can reach the answers no local filesystem gives.
+fn _buf_xattr_len_of(n) {
+    if (n == 0 - 95) { return 0; }      # -EOPNOTSUPP
+    if (n == 0 - 38) { return 0; }      # -ENOSYS
+    if (n == 0 - 78) { return 0; }      # -ENOSYS on macOS: the stdlib declines there
+    return n;
+}
+
+# Do `path` and `tmp` carry the same extended attributes, name for name and
+# byte for byte? 1 = yes, 0 = no, or it cannot be told. In-place condition (7).
+#
+# POSIX ACLs and SELinux labels are extended attributes too, so this one
+# comparison covers all three. Compared, not merely looked for: with SELinux
+# every file has a label, and a new file in the same directory gets the same
+# one, so those saves stay atomic. It also catches the other direction: a
+# directory's default ACL gives the temp an ACL the target does not have, and
+# renaming that one in would grant access nobody asked for.
+#
+# Call it after the fchmod: that call rewrites the mask of an ACL.
+fn _buf_same_xattrs(path, tmp) {
+    var n = _buf_xattr_len(path);
+    if (_buf_xattr_len(tmp) != n) { return 0; }
+    if (n < 0) { return 0; }
+    # The two reads of `path` that must answer the size just asked for guard
+    # against another program changing its attributes meanwhile.
+    var names = alloc(n);
+    if (sys_listxattr(path, names, n) != n) { return 0; }
+    # Two lists of one length are the same set when every name in the first
+    # is also in the second.
+    var i = 0;
+    while (i < n) {
+        var vn = sys_getxattr(path, names + i, 0, 0);
+        if (vn < 0) { return 0; }
+        var vals = alloc(vn * 2);
+        if (sys_getxattr(path, names + i, vals, vn) != vn)     { return 0; }
+        if (sys_getxattr(tmp, names + i, vals + vn, vn) != vn) { return 0; }
+        if (memeq(vals, vals + vn, vn) == 0)                   { return 0; }
+        i = i + strlen(names + i) + 1;
+    }
+    return 1;
+}
+
 # Write both gap segments of `b` to an already-open `fd`. Returns the byte
 # count, or a negative errno. Shared by both save paths.
 fn _buf_write_segments(b, fd) {
@@ -622,15 +670,45 @@ fn _buf_fsync_parent(path) {
     return 0;
 }
 
+# Open the existing file `path`, permission bits `mode`, for a save in place
+# although its mode forbids its owner to write. Returns the fd, or a negative
+# value.
+#
+# For in-place condition (7) only (1.14.0). A read-only file of the user's own
+# is saved by the rename, which does not ask for its write bit, and a file must
+# not become unsaveable because of an attribute. So the bit is lent for the
+# moment of the open, as vim's `:w!` does it, and taken back before anything is
+# written. An open descriptor stays writable. O_TRUNC is left to `ftruncate`,
+# so every failure in here comes before the content is touched.
+#ifndef CYRIUS_TARGET_AGNOS
+fn _buf_open_read_only(path, mode) {
+    sys_chmod(path, mode | 0x80);           # should it fail, so does the open
+    var fd = file_open(path, O_WRONLY, 0);
+    var back = sys_chmod(path, mode);
+    if (fd < 0) { return fd; }
+    if (back < 0 || sys_ftruncate(fd, 0) < 0) {
+        file_close(fd);
+        return 0 - 1;
+    }
+    return fd;
+}
+#endif
+
 # Write in place: open O_TRUNC, write, fsync, close. 1.8.3's body.
+#
+# `ro_mode` is -1, or the permission bits of a file whose write bit may be lent
+# when the plain open is refused; see `_buf_open_read_only`.
 #
 # ⚠ A failure here leaves a TRUNCATED file — that is the whole reason
 # `_buf_save_can_rename` exists to avoid this path when it can. The caller is
 # told (negative return), but the damage is done. Reached only when renaming
 # would break something the user cares about more; ADR 0006 § in-place
 # conditions.
-fn _buf_save_in_place(b, path) {
+fn _buf_save_in_place(b, path, ro_mode) {
     var fd = file_open(path, O_WRONLY | O_CREAT | O_TRUNC, 0x1A4);
+    #ifndef CYRIUS_TARGET_AGNOS
+    if (fd < 0 && ro_mode >= 0) { fd = _buf_open_read_only(path, ro_mode); }
+    #endif
     if (fd < 0) { return 0 - 1; }
     var total = _buf_write_segments(b, fd);
     if (total < 0) { file_close(fd); return total; }
@@ -713,16 +791,25 @@ fn buf_save_file(b, path) {
     #
     # Failing here is a FALLBACK, not an error: "cannot preserve the mode" is
     # exactly what the in-place conditions exist for, and nothing has been
-    # written yet, so falling back is safe. This is the second and last
-    # pre-write fallback trigger — see the warning below.
+    # written yet, so falling back is safe.
+    #
+    # 1.14.0: the same goes for extended attributes, which the rename would
+    # drop (condition 7). It is the third and last pre-write fallback trigger
+    # — see the warning below.
+    var ro_mode = 0 - 1;
     #ifndef CYRIUS_TARGET_AGNOS
     if (go_atomic == 1) {
         var want_mode = load64(&mode_slot);
         if (want_mode >= 0) {
             if (sys_fchmod(fd, want_mode) < 0) {
+                go_atomic = 0;
+            } elif (_buf_same_xattrs(path, tmp) == 0) {
+                go_atomic = 0;
+                ro_mode = want_mode;
+            }
+            if (go_atomic == 0) {
                 file_close(fd);
                 xunlink(tmp);
-                go_atomic = 0;
             }
         }
     }
@@ -733,11 +820,11 @@ fn buf_save_file(b, path) {
         return _buf_save_atomic(b, path, tmp, fd);
     }
 
-    # ⚠ ONLY the two PRE-WRITE failures reach here from the atomic branch — a
-    # failed temp create and a failed fchmod.
+    # ⚠ ONLY the three PRE-WRITE failures reach here from the atomic branch — a
+    # failed temp create, a failed fchmod, and extended attributes that differ.
     # Falling back after a failed WRITE would be catastrophic — it would
     # re-open the target `O_TRUNC` and destroy exactly the content the atomic
     # path had just preserved. The first draft of this function did that.
     _buf_save_atomic_last = 0;
-    return _buf_save_in_place(b, path);
+    return _buf_save_in_place(b, path, ro_mode);
 }

@@ -11,7 +11,7 @@
 # (VERSION / cyrius.cyml / CHANGELOG header) didn't include it.
 # This script regenerates `src/version_str.cyr` unconditionally so
 # the literal can never drift again. Same pattern cyrius uses for
-# `cc5 --version`.
+# `cycc --version`.
 
 set -e
 

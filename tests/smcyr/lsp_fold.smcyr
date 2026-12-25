@@ -1,4 +1,4 @@
-# lsp_fold.smcyr — end-to-end smoke for cyim 1.4.0 + cyim-lsp 1.0.2
+# lsp_fold.smcyr — end-to-end smoke for the folded-in cyim-lsp
 #
 # A `.smcyr` answers "did this start at all?" — `cyrius smoke` runs
 # every harness under tests/smcyr/. The fold-in's narrow tests
@@ -20,9 +20,9 @@
 #   4. `lsp_client_stop()` — graceful shutdown handshake + SIGTERM
 #      + reap.
 #
-# Skips: actual diagnostic flow. cyrius-lsp's `cc5` lookup is
+# Skips: actual diagnostic flow. cyrius-lsp's `cycc` lookup is
 # environment-dependent (it walks a hardcoded path list); when
-# cc5 isn't found it logs "diagnostics disabled" and serves an
+# cycc isn't found it logs "diagnostics disabled" and serves an
 # initialize roundtrip with no publishDiagnostics. This smoke
 # proves the wire is connected, not whether traffic flows.
 #
@@ -38,17 +38,15 @@ include "lib/io.cyr"
 include "lib/string.cyr"
 include "lib/str.cyr"
 include "lib/vec.cyr"
-include "lib/process.cyr"
 include "lib/assert.cyr"
 
 # The bundled cyim-lsp distfile. `cyrius deps` resolves
-# `[deps.cyim-lsp]` from cyrius.cyml into `lib/cyim-lsp.cyr` (a
-# symlink to ~/.cyrius/deps/cyim-lsp/1.0.2/dist/cyim-lsp.cyr).
+# `[deps.cyim-lsp]` from cyrius.cyml into `lib/cyim-lsp.cyr`.
 include "lib/cyim-lsp.cyr"
 
 alloc_init();
 
-test_group("cyim-lsp 1.0.3 protocol bundle: spawn + initialize + stop");
+test_group("cyim-lsp protocol bundle: spawn + initialize + stop");
 
 # Pre-spawn baseline.
 assert_eq(lsp_client_running(), 0, "no server attached pre-spawn");
@@ -88,4 +86,4 @@ lsp_client_stop();
 assert_eq(lsp_client_running(), 0, "final shutdown clean");
 
 var ec = assert_summary();
-syscall(60, ec);
+syscall(SYS_EXIT, ec);

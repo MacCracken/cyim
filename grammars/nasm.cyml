@@ -1,4 +1,4 @@
-# nasm — NASM (Netwide Assembler) tokenizer grammar (2.9.9)
+# nasm — NASM (Netwide Assembler) tokenizer grammar
 #
 # Rule scheme per ADR 0005. NASM is Intel-syntax x86 assembly with its
 # own directive set and a `%` preprocessor, as against the GNU
@@ -12,18 +12,15 @@
 #   - Strings in `"…"` and `'…'` (no escapes) and `` `…` `` (with `\`
 #     escapes).
 #   - Numbers: decimal, `0x` / `0b` / `0o`, floats, and the radix
-#     suffixes `10h`, `777q`, `1010b`, `99d`. A suffixed hex number that
-#     starts with a letter digit (`0FFh`) is number + identifier.
+#     suffixes `10h`, `777q`, `1010b`, `99d`. A suffixed hex number with
+#     a letter digit (`0FFh`, `1Ah`) is number + identifier.
 #   - Directives and size words (`section`, `global`, `bits`, `db`,
 #     `resq`, `dword`, `rel` …) are keywords, case-insensitively, as NASM
 #     reads them. Mnemonics and registers are identifiers, as in the GAS
 #     grammars: neither set is closed.
 #
-# Detection: `.nasm`, and `.asm` — which no grammar claimed from 2.6.2
-# to 2.9.8 (GAS forced on 81 real files turned their 1,611 `;` comment
-# lines into code). `detect_language_combined` lets content vote an
-# `.asm` or `.nasm` file that reads as GAS back to the asm grammars
-# (ADR 0015, amended 2.9.9).
+# Detection: `.asm` and `.nasm`. `detect_language_combined` sends such a
+# file that reads as GAS to the asm grammars (ADR 0015).
 #
 # Stand-in corpus per [ADR 0006](../docs/adr/0006-standin-corpus-policy.md):
 # vidya ships no NASM sample. `tests/corpus/concept.asm` is a small
@@ -51,7 +48,7 @@ number_0b      = true
 number_0o      = true
 number_float   = true      # `1.5`, `1e10` (ADR 0026)
 number_separator = "_"    # `1_000` (ADR 0026)
-# Radix suffixes on decimal digits (2.9.7's `number_suffixes`).
+# Radix suffixes on decimal digits.
 number_suffixes = ["h", "H", "q", "Q", "o", "O", "b", "B", "d", "D", "y", "Y", "t", "T"]
 
 special_vars = false
@@ -66,9 +63,9 @@ operators = [
     "==", "!=", "<>", "<=", ">=",
     "=", "+", "-", "*", "/", "%",
     "&", "|", "^", "~", "!",
-    "<", ">", "?",
+    "<", ">",
     # `$` is the current address, `$$` the section start. `\` continues
-    # a macro line (found by 81 real `.asm` files).
+    # a macro line. `?` is in `ident_start`.
     "$$", "$", "\\",
 ]
 

@@ -1,50 +1,23 @@
 # llvm_ir — LLVM-IR (textual) tokenizer grammar
 #
-# Rule scheme per ADR 0005. LLVM-IR's textual form has a few
-# distinctive sigils:
-#   - `;` line comments.
-#   - `@global` / `@function` — module-level names.
-#   - `%local` / `%struct` — function-local virtual registers
-#     and struct type names.
-#   - `!metadata` — metadata references (`!llvm.module.flags`,
-#     numeric `!0`, named `!"…"`).
-#   - `#0`/`#1`/etc. — function-attribute group references.
-#
-# `@`/`%`/`!`/`$` in `ident_start` so each sigil + name form
-# (`$` names a comdat: `$c = comdat any`)
-# tokenizes as a single ident — same pattern used for Java
-# annotations (1.3.0), Zig builtins (1.2.0), Rust macros
-# ([ADR 0007](../docs/adr/0007-rust-dollar-in-ident-start.md)),
-# Elixir module attributes (1.5.0), and PHP variables (1.4.0).
+# Rule scheme per ADR 0005. `;` and `/* … */` comments, and names that
+# carry a sigil: `@global`, `%local`, `!metadata`, `$comdat`. Each sigil
+# is in `ident_start`, so sigil and name are one identifier; `-` and `$`
+# may stand inside one (`%x.split-lp`, `@_ZN4core$LT$impl$GT$fmt`), as in
+# the LLVM Language Reference. `#0` (an attribute group) is `#` and a
+# number.
 #
 # Stand-in corpus per [ADR 0006](../docs/adr/0006-standin-corpus-policy.md):
-# vidya doesn't ship an LLVM-IR sample yet. The local
-# `tests/corpus/concept.ll` covers the textual-IR surface that
-# typically appears in compiler-output debugging:
-# `target datalayout`/`target triple`/`source_filename`,
-# named struct types, globals (private/internal/dso_local),
-# function definitions with attributes, basic-block labels
-# (`entry:`/`grow:`/`store:`), the common instruction set
-# (`alloca` not used here but `malloc`/`load`/`store`/`getelementptr`/
-# `bitcast`/`shl`/`mul`/`select`/`icmp`/`br`/`ret`/`call`/`tail call`),
-# attribute groups, and module-level `!metadata` blocks.
-# Replace with a vidya snapshot when one ships.
+# tests/corpus/concept.ll — vidya ships no LLVM-IR sample.
 #
-# `#0` etc. for attribute groups: `#` is in operators (not
-# ident_start) so `#0` tokenizes as `#` op + `0` number. That's
-# correct: the `#` is a sigil, the number is the group index.
-# Theme can re-pair if it wants the unified `#0` form.
-#
-# Known gaps (not triggered by the stand-in):
-#   - `c"…\00"` C-string syntax with `\xx` byte escapes — body
-#     of the string contains bytes the regular `"…"` pair rule
-#     handles uniformly via the `\\` escape.
-#   - Aggregate constants `<{ … }>` (packed structs). The
-#     `<{` and `}>` aren't in operators; would tokenize as
-#     `<` op + `{` punct + body + `}` punct + `>` op. Cosmetic.
-#   - Vector types `<4 x i32>` use `<` `x` `>`. Tokenizes as
-#     `<` op + `4` number + `x` ident + `i32` keyword + `>` op.
-#     Cosmetic.
+# Known limits:
+#   - The keywords are the words LLVM's own and rustc's output uses most,
+#     not every word LLVM reserves; a missing one is an identifier.
+#   - A basic block named like a keyword (`cleanup:`) is a keyword at its
+#     label.
+#   - Metadata field names (`line:`, `scope:`) are identifiers.
+#   - A quoted name (`@"a b"`) is its sigil and a string.
+#   - A lettered hexadecimal float (`0xK4000…`) splits at the letter.
 
 [grammar]
 name = "llvm_ir"
@@ -58,7 +31,7 @@ whitespace = true
 # metadata. `.` permitted mid-ident for names like
 # `llvm.module.flags` and `.str.empty`.
 ident_start = "A-Za-z_@%!.$"
-ident_cont  = "A-Za-z0-9_."
+ident_cont  = "A-Za-z0-9_.$-"
 
 number_decimal = true
 number_0x      = true
@@ -75,10 +48,7 @@ char_literal  = false
 # instruction names that tokenize as ident (then promoted to
 # keyword via the words rule below).
 operators = [
-    # `!=` never fires: `!` is in `ident_start` (metadata), and the
-    # ident step (6) runs before operators (8), so `!=` comes back
-    # ident `!` + `=`. Unreachable but harmless.
-    "==", "!=",
+    "==",
     "=", "+", "-", "*",
     "<", ">",
     "&", "|", "^", "~",
@@ -87,9 +57,7 @@ operators = [
 
 punctuation = [
     "(", ")", "{", "}", "[", "]",
-    # `;` never fires: the `;` line-comment rule (step 2) claims
-    # every `;` first. Unreachable but harmless.
-    ";", ",", ":",
+    ",", ":",
 ]
 
 
@@ -101,12 +69,21 @@ match = "line"
 start = ";"
 
 
+# `/* … */`, which LLVM's own parser reads as well.
+[[rules]]
+kind = "comment"
+match = "pair"
+start = "/*"
+end = "*/"
+
+
+# No `escape`: `\` leads two hexadecimal digits or stands for itself, and
+# a quote inside is written `\22`, so the next `"` always ends the string.
 [[rules]]
 kind = "string"
 match = "pair"
 start = "\""
 end = "\""
-escape = "\\"
 
 
 [[rules]]
@@ -115,7 +92,8 @@ match = "words"
 words = [
     # Module-level declaration heads
     "target", "datalayout", "triple", "source_filename",
-    "module", "asm",
+    "module", "asm", "sideeffect", "attributes", "distinct",
+    "comdat", "section", "gc",
     # Linkage / visibility / DLL storage / preemption
     "private", "internal", "available_externally",
     "linkonce", "weak", "common", "appending",
@@ -128,7 +106,7 @@ words = [
     # Storage attributes
     "constant", "global", "alias", "ifunc",
     # Function definition heads
-    "declare", "define",
+    "declare", "define", "personality",
     # Calling conventions
     "ccc", "fastcc", "coldcc",
     "anyregcc", "preserve_mostcc", "preserve_allcc",
@@ -141,6 +119,8 @@ words = [
     "immarg", "writeonly", "readonly", "readnone",
     "alignstack", "noimplicitfloat", "uwtable",
     "willreturn", "norecurse", "nounwind", "nosanitize",
+    "captures", "dereferenceable_or_null", "range", "writable",
+    "initializes", "dead_on_unwind", "dead_on_return",
     # Function attributes
     "alwaysinline", "argmemonly", "allocsize",
     "builtin", "cold", "convergent",
@@ -148,24 +128,29 @@ words = [
     "jumptable", "minsize", "naked", "noduplicate",
     "noinline", "noredzone", "noreturn",
     "optimize", "optsize", "speculatable",
-    "ssp", "sspreq", "sspstrong",
+    "ssp", "sspreq", "sspstrong", "nosync", "nocallback",
+    "mustprogress", "nonlazybind", "memory",
     "strictfp",
     # Types (frequent enough to keyword)
     "void", "ptr", "label", "token", "metadata",
     "i1", "i8", "i16", "i32", "i64", "i128",
-    "half", "float", "double", "fp128",
-    "x86_fp80", "ppc_fp128", "x86_mmx",
+    "half", "bfloat", "float", "double", "fp128",
+    "x86_fp80", "ppc_fp128", "x86_mmx", "x86_amx",
+    "x", "vscale", "addrspace",
     "type",
     # Instructions — terminator
     "ret", "br", "switch", "indirectbr",
     "invoke", "callbr", "resume", "catchswitch",
-    "catchret", "cleanupret", "unreachable",
+    "catchret", "cleanupret", "unreachable", "to", "unwind",
     # Instructions — unary / binary
     "fneg",
     "add", "fadd", "sub", "fsub", "mul", "fmul",
     "udiv", "sdiv", "fdiv", "urem", "srem", "frem",
     "shl", "lshr", "ashr",
     "and", "or", "xor",
+    # Flags on them
+    "nuw", "nsw", "nusw", "exact", "nneg", "disjoint", "samesign",
+    "fast", "nnan", "ninf", "nsz", "arcp", "contract", "afn", "reassoc",
     # Instructions — vector / aggregate
     "extractelement", "insertelement", "shufflevector",
     "extractvalue", "insertvalue",
@@ -180,7 +165,7 @@ words = [
     # Instructions — other
     "icmp", "fcmp", "phi", "select", "freeze",
     "call", "tail", "musttail", "notail",
-    "va_arg", "landingpad", "catchpad", "cleanuppad",
+    "va_arg", "landingpad", "catchpad", "cleanuppad", "cleanup", "filter",
     # Comparison predicates
     "eq", "ne", "ugt", "uge", "ult", "ule",
     "sgt", "sge", "slt", "sle",
@@ -192,5 +177,5 @@ words = [
     "atomic", "volatile",
     # Boolean / null literals
     "true", "false", "null", "undef", "poison", "none",
-    "zeroinitializer",
+    "zeroinitializer", "splat", "blockaddress",
 ]

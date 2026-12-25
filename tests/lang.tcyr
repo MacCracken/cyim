@@ -75,7 +75,7 @@ fn main() {
     }
     assert_eq(gabsent, 0, "0 load-table entries missing from grammars/");
     assert_eq(gunparsed, 0, "0 grammars/ files the bundled vyakarana fails to load");
-    assert_eq(HL_GRAMMAR_COUNT, 49, "49 bundled grammars at vyakarana 2.10.0");
+    assert_eq(HL_GRAMMAR_COUNT, 49, "49 bundled grammars at vyakarana 2.10.2");
 
     test_group("lang_index / lang_is_valid");
     assert_eq(lang_index("plain"),       0,  "plain @ 0");
@@ -246,4 +246,4 @@ fn main() {
 }
 
 var exit_code = main();
-syscall(60, exit_code);
+syscall(SYS_EXIT, exit_code);

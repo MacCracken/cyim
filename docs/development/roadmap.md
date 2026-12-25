@@ -57,20 +57,19 @@ These rules apply to every cut in every version line below.
 
 ---
 
-## Next: 1.13.x — Input and output
+## Next: 1.14.x — Input
 
-The line opened on the output side: 1.13.0 makes the agent verbs report a
-failed write to stdout (exit 7). 1.13.1 decoded the keys outside CSI's
-grammar (BUG-007, BUG-008). What is left is the input decoder's last item
-(`editor_feed`, `src/driver.cyr`), which needs a decision before any code.
+1.14.0 went to the move onto cyrius 6.7.24 and what it cleared. What the
+1.13.x line left over is the input decoder's last item (`editor_feed`,
+`src/driver.cyr`), which needs a decision before any code.
 
 | Cut | Item | Notes |
 |---|---|---|
-| 1.13.x | **Bracketed paste** | darshana ships `tty_paste_enable` / `_disable`, and since 1.11.0 the decoder already swallows the paste markers, so turning them on changes nothing by itself. The work is deciding what a paste *does*. In INSERT and on the command line it inserts literally, so a pasted ESC cannot run commands (the pastejacking case). It also needs a NORMAL-mode behaviour, one undo unit per paste, and a dot-repeat rule. Design first, and write an ADR if the NORMAL-mode answer is not obvious |
+| 1.14.x | **Bracketed paste** | darshana ships `tty_paste_enable` / `_disable`, and since 1.11.0 the decoder already swallows the paste markers, so turning them on changes nothing by itself. The work is deciding what a paste *does*. In INSERT and on the command line it inserts literally, so a pasted ESC cannot run commands (the pastejacking case). It also needs a NORMAL-mode behaviour, one undo unit per paste, and a dot-repeat rule. Design first, and write an ADR if the NORMAL-mode answer is not obvious |
 
 ---
 
-## 1.14.x — Commands that do less than they say
+## 1.15.x — Commands that do less than they say
 
 Vim's modal grammar is the inheritance, so a gap in it is a defect rather
 than a missing feature. cyim accepts everything listed here today, but each
@@ -112,9 +111,10 @@ same cut so consumers migrate once.
 The argv parser is hand-rolled: one modifier loop per verb in
 `src/main.cyr` and `src/cli.cyr`. Since 1.12.3 the eight writing verbs share
 `_cli_parse_mods` for `--wc`, `--dry-run`, `--expect` and `--expect-not`.
-cmdit could replace most of it, but not with identical behaviour. It was surveyed on 2026-10-14 and re-checked
-against cmdit 1.5.0 on 2026-10-31. The migration waits on demand, and
-these decisions are cyim's to make:
+cmdit could replace most of it, but not with identical behaviour. It was
+surveyed on 2026-10-14 and re-checked against cmdit 1.5.0 on 2026-10-31, and
+decisions 2 and 3 against 1.5.3 on 2026-12-24. The migration waits on demand,
+and these decisions are cyim's to make:
 
 1. **Dash-led OLD / NEW.** Today every token that is not a modifier is a
    positional, so an OLD of `-x` or `--foo` works as-is. cmdit's getopt
@@ -122,7 +122,8 @@ these decisions are cyim's to make:
    would break every agent that passes such text.
 2. **Duplicate flags.** Today a repeated modifier exits 2
    (`tests/cli_smoke.sh` cases 26–31, 41, 66 and 87d). cmdit keeps the
-   last value and has no way to refuse a repeat.
+   last value unless the flag is marked with `cmdit_once`, which it has since
+   1.3.6: a repeat then fails, so this can stay as it is.
 3. **`--wc[=l|=long]` takes an optional value.** That is still on cmdit's
    v2 backlog. A `cmdit_bool` refuses `=l` (since cmdit 1.3.1). A
    `cmdit_str` swallows the file in a bare `--wc FILE`, and case 4
@@ -194,14 +195,16 @@ after 2.0.0. Any of them can move earlier if its trigger fires first.
 |---|---|---|
 | **Mouse reporting** (click to place the cursor, wheel scrolls the view) | A user asks for clicks, or uses a terminal that does not send the wheel as arrow keys | Since 1.13.1 the wheel scrolls wherever the terminal sends it as Up / Down on the alternate screen, which most do. Turning reporting on (`?1000h` / `?1006h`) takes text selection away from the terminal unless Shift is held, so it would be a `.cyimrc` key, off by default like vim's `mouse=`, and classified under ADR 0005. The decoder already swallows SGR mouse reports |
 | **`zt` / `zz` / `zb`, counts, `scrolloff`** | A user asks | The 1.13.1 scroll keys take no count, because nothing in cyim's grammar does yet. `z` is unbound in NORMAL. `scrolloff` would be a `.cyimrc` key and a margin in `view_follow` (`src/window.cyr`) |
-| **System clipboard** | Wayland integration through `aethersafha` | Belongs in the compositor, not the editor. The single yank register stays the in-editor primitive |
-| **Terminal embed** (`:term`) | A third user asks | `Ctrl-z` and a shell work until then |
+| **System clipboard** | A clipboard in setu, the protocol `aethersafha` speaks. It is planned there, not built | Belongs in the compositor, not the editor. The single yank register stays the in-editor primitive |
+| **Terminal embed** (`:term`) | A third user asks | A second terminal works until then |
 | **Macros** (`q<reg>`) | A recurring need | Replaying a recorded key sequence is not a scripting language, so it fits the refusal. Would need named registers |
 | **Named registers** (`"a`–`"z`) | A user asks | One shared yank register today ([usage guide](../guides/usage.md)) |
 | **Folding** (`zM` / `zR`) | A user asks while editing a source file over 1,000 lines | Folding marked ranges only needs the renderer to skip them. Folding functions and blocks needs structural markers from a vyakarana-style pass |
 | **`:make` / `:cnext`** | A user asks | Run the compiler, parse its stderr, and fill the same `plugin_list_display` picker `gr` uses. No ABI change |
-| **Diagnostics in the buffer view** (gutter or inline marks) | A user asks which line an LSP diagnostic is on | Diagnostics have been collected every frame since 1.3.5. Users see them only as status-line counts (`E:1 W:2`, `TWS:N`). How they look is not frozen ([ADR 0004](../adr/0004-plugin-abi-freeze.md)). Cheapest once the 1.14.x line-number gutter exists |
+| **Diagnostics in the buffer view** (gutter or inline marks) | A user asks which line an LSP diagnostic is on | Diagnostics have been collected every frame since 1.3.5. Users see them only as status-line counts (`E:1 W:2`, `TWS:N`). How they look is not frozen ([ADR 0004](../adr/0004-plugin-abi-freeze.md)). Cheapest once the 1.15.x line-number gutter exists |
 | **Ex tab completion** | A user asks | `src/command.cyr` |
+| **Unsaved changes when a signal ends cyim** | A user loses work that way | Since 1.14.0 a SIGHUP, SIGINT or SIGTERM from outside gives the terminal back, and unsaved changes are lost, as they always were. A closing terminal cannot answer a prompt. vim keeps a swap file for this. Where cyim would write one, and how it would offer it again, is a design decision |
+| **Group references in NEW** (`\1` to `\9` in the replace verbs' NEW under `--regex=`) | A user or an agent asks | NEW is literal text in every flavor, so a `\1` in it stays a `\1`. The engines already report where each group matched. Reading `\1` in NEW as a reference would change what an existing call writes, so it would need a flag of its own |
 | **Mark persistence** (`viminfo`-style) | Persistence earns its keep | `src/marks.cyr` |
 | **Frame batching** | A repaint-cost measurement says the writes matter | Render writes once per line. darshana's `_buf` composers would let a frame be one write, but today the per-frame cost is retokenizing, not writing |
 | **Cyrius-aware edit warnings** | A scope decision | Proposal § 4: warn at edit time on literal lengths, duplicate `var`s and array sizing. cyrlint already checks write lengths (since cyrius 6.7.11), so the editor would be a second checker unless it calls the linter. Decide against Refusal §0 first |
@@ -212,10 +215,7 @@ after 2.0.0. Any of them can move earlier if its trigger fires first.
 
 | Item | Waiting on | Then |
 |---|---|---|
-| **R-1a** — the atomic save drops extended attributes, POSIX ACLs and SELinux labels | A stdlib `listxattr` / `getxattr` surface | Detecting an ACL becomes a seventh in-place condition in [ADR 0006](../adr/0006-atomic-save.md). Narrow case: the file must have an ACL, be owned by the invoking user, and be neither a symlink nor hardlinked |
-| **Regex backreferences** (`\1`) | niyama | Reassess when niyama ships them (`src/cli.cyr`, `--help`) |
-| **The language server starts with cyim's signals blocked** | cyim-lsp | § Dependency notes |
-| **cyim-lsp re-spawns its server on every edit while the server will not start** | cyim-lsp | § Dependency notes |
+| **`--wc[=l\|=long]` through cmdit** | Optional-value flags, on cmdit's v2 backlog | § 2.0.0, Agent CLI, decision 3 |
 
 ---
 
@@ -238,12 +238,11 @@ planned.
 
 | Where | Deferred | Planned |
 |---|---|---|
-| `src/cli.cyr`, `src/main.cyr` (`--help`) | Regex backreferences | Blocked upstream (niyama) |
-| `src/command.cyr` | Ex ranges, `:%s`, tab completion, `:!cmd` | Ranges and `:s` in 1.14.x. Tab completion is demand-gated. `:!cmd` is not planned; if it ever ships, it runs an explicit argv through `exec_vec()` (CLAUDE.md § Security Hardening) |
-| `src/driver.cyr`, `tests/dot.tcyr` | Dot-repeat beyond insert sessions | 1.14.x |
+| `src/command.cyr` | Ex ranges, `:%s`, tab completion, `:!cmd` | Ranges and `:s` in 1.15.x. Tab completion is demand-gated. `:!cmd` is not planned; if it ever ships, it runs an explicit argv through `exec_vec()` (CLAUDE.md § Security Hardening) |
+| `src/driver.cyr`, `tests/dot.tcyr` | Dot-repeat beyond insert sessions | 1.15.x |
 | `src/marks.cyr` | `viminfo`-style persistence | Demand-gated |
-| `src/marks.cyr` | `:marks` | 1.14.x |
-| `src/mode.cyr` | `cfg_line_numbers` / `cfg_tabstop` are stored but not rendered | 1.14.x |
+| `src/marks.cyr` | `:marks` | 1.15.x |
+| `src/mode.cyr` | `cfg_line_numbers` / `cfg_tabstop` are stored but not rendered | 1.15.x |
 | `tests/perf.bcyr` | Benchmarks for the "deferred until perf surfaces" notes that M2–M4 left | Ongoing: the benchmark suite is the answer to those notes |
 
 Some lines in `src/mode.cyr`, `src/plugin.cyr` and
@@ -262,7 +261,7 @@ deferrals.
     reports when it fell back, which the tests check.
   - `tty_raw_nonblock`. The main loop waits in epoll.
   - `tty_paste_enable`. Paste behaviour has to be designed first
-    (1.13.x).
+    (1.14.x).
   - Mouse reporting. A decision first (§ Demand-gated).
   - The frame composers `tty_move_buf`, `tty_clear_to_eol_buf` and
     `tty_sgr_list_buf`. Render still writes once per line (frame
@@ -271,25 +270,10 @@ deferrals.
     `tty_isatty_is_per_fd`, `tty_winsize_px`. cyim substitutes control
     bytes instead of stripping SGR, never asks `tty_isatty`, and lays
     out in cells, not pixels.
-- **cyim-lsp: the spawned server inherits cyim's blocked signals**
-  (found 2026-10-12, cyim 1.11.0).
-  - `lsp_proc_spawn` calls `sys_fork` and then `sys_execve` with nothing
-    in between, and a blocked signal mask survives both. A server
-    started mid-session therefore begins with two signals blocked:
-    SIGWINCH (cyim's resize watch, since 1.10.0) and SIGPIPE (the 1.11.0
-    guard). So do the server's own children, unless it resets them.
-  - cyim cannot act between the fork and the exec. It also cannot drop
-    its SIGPIPE guard around the spawn, because the handshake write to a
-    server that dies at start-up is the race the guard exists for.
-  - **Ask for cyim-lsp:** in the child, before `execve`, clear the
-    signal mask and reset SIGPIPE to its default. The cyrius stdlib's
-    exec functions already do this for their own children.
-  - Not addressed as of cyim-lsp 1.5.4.
-- **cyim-lsp: `lsp_doc_lazy_start` re-spawns the server on every edit
-  while it will not start.** Measured at 1.11.0 with a `cyrius-lsp`
-  that exits at once: 10 edits in a `.cyr` file gave 10 spawns.
-  **Ask:** back off after a failed start, for example until
-  `:lsp-restart`.
+- **darshana on agnos.** Inside a terminal emulator's window, `tty_winsize`
+  gives that window's size instead of the console's once the emulator sets
+  one (darshana 1.8.0, with agnos 1.57.17 or later). cyim asks for the size
+  every frame, so nothing has to change here. Not yet seen running.
 
 ---
 
@@ -298,7 +282,7 @@ deferrals.
 ### BUG-009 — Text past the window's width cannot be reached
 
 Filed 2026-11-11 (cyim 1.13.1), found while fixing vertical scrolling, and
-planned for **1.14.x**. Each line is drawn cut at the window's width, and
+planned for **1.15.x**. Each line is drawn cut at the window's width, and
 nothing scrolls sideways or wraps. On a longer line the cursor goes past the
 right edge, where the terminal pins it, and the rest of the line never
 appears. Measured: on a 40-column terminal, `$` on a 128-byte line moves the
@@ -311,7 +295,7 @@ cursor to column 128, and the text from column 41 on is not drawn.
   moves to its own tab stop. Decide this with the `:set tabstop` item below
   and F-7 (§ 2.x), because all three change what a column is.
 
-Closed bugs are recorded in CHANGELOG.md. The next ID is **BUG-010**.
+Closed bugs are recorded in CHANGELOG.md. The next ID is **BUG-011**.
 
 ---
 
@@ -340,5 +324,5 @@ name in the tradition, written in the language of the library.
 
 ---
 
-*Last updated: 2026-11-11, at 1.13.1. Replace this line on each update; do not
+*Last updated: 2026-12-24, at 1.14.0. Replace this line on each update; do not
 add to it.*

@@ -1,30 +1,25 @@
 # python — Python tokenizer grammar
 #
-# Rule scheme per ADR 0005.
+# Rule scheme per ADR 0005. Corpus: tests/corpus/python.py (vidya-backed).
 #
-# Corpus: tests/corpus/python.py (vidya-backed).
+# Indentation is whitespace: there are no INDENT / DEDENT kinds and the
+# scanner has no line-start state, so a parser over these tokens reads
+# block structure from the whitespace runs at line starts.
 #
-# Scope note on indent / dedent:
-#   Python's block structure is defined by indentation, and a
-#   semantic tokenizer would emit INDENT / DEDENT tokens at line
-#   starts. vyakarana's palette has no such kinds and the scanner
-#   has no line-start state — indentation tokenizes as plain
-#   `whitespace`. This is correct at the byte / coverage level;
-#   zero error tokens and coverage invariant both hold on the
-#   vidya sample. A Python parser consuming our tokens would need
-#   to post-process whitespace runs at line starts. A future ADR
-#   could add INDENT / DEDENT rule types if a consumer demands it.
+# String prefixes (`f`, `r`, `b`, `u`, `t` and their pairs, any case) are
+# part of the string token (ADR 0027). A backslash keeps the quote after
+# it in the string, raw and triple-quoted strings included.
 #
-# Known cosmetic gaps (not errors):
-#   - String prefixes (`f`, `r`, `b`, `u`, `rb`, `fr`, any case) are
-#     part of the string token since 2.7.1 (ADR 0027), template
-#     strings' `t` / `tr` / `rt` since 2.9.3.
-#   - F-string interpolation `{expr}` stays inside the string span
-#     (not re-tokenized), consistent with ADR 0003.
+# Known limits:
+#   - Interpolation `{expr}` stays inside the string (ADR 0003), so an
+#     f-string that reuses its own quote inside the braces (PEP 701,
+#     Python 3.12: `f'{','.join(x)}'`) ends at that inner quote.
+#   - Of the soft keywords `match` and `case` are keywords everywhere,
+#     also as names (`re.match`); `type` and `_` never are.
 
 [grammar]
 name = "python"
-extensions = [".py"]
+extensions = [".py", ".pyi", ".pyw"]
 shebangs = ["python"]
 
 [defaults]
@@ -43,29 +38,26 @@ number_0x      = true
 number_0b      = true
 number_0o      = true
 number_float   = true      # `1.5`, `1e5`, `2.5e-3` as one number (ADR 0026)
-number_lead_dot = true    # `.5` (ADR 0026, 2.9.7)
-number_trail_dot = true   # `1.`, `1.e5`; `1..2` and `1.max` stay split (2.9.7)
-# Type suffixes join the literal: imaginary `2j` (2.9.7).
+number_lead_dot = true    # `.5`
+number_trail_dot = true   # `1.`, `1.e5`; `1..real` and `1.real` stay split
+# Imaginary literals: `2j`.
 number_suffixes = ["j", "J"]
 number_separator = "_"    # `1_000` (ADR 0026)
-# f / r / b / u prefixes, any case, join the string (2.7.1, ADR 0027);
-# so do 3.14's template strings, `t` and the raw `tr` / `rt` (PEP 750,
-# 2.9.3). Raw ones are plain prefixes here: Python's `r"\""` is one
-# string — a quote after a backslash never ends it.
+# f / r / b / u and 3.14's template `t` join the string (ADR 0027). Raw
+# ones are plain prefixes here: Python's `r"\""` is one string — a quote
+# after a backslash never ends it.
 string_prefixes = ["B", "BR", "Br", "F", "FR", "Fr", "R", "RB", "RF", "RT", "Rb", "Rf", "Rt", "T", "TR", "Tr", "U", "b", "bR", "br", "f", "fR", "fr", "r", "rB", "rF", "rT", "rb", "rf", "rt", "t", "tR", "tr", "u"]
 
 special_vars = false
 
-# Operators in longest-match order. Python-specific: `:=` (walrus),
-# `//` (floor division — MUST be in operators, not line comment,
-# because Python uses `#` for line comments), `**` (power and
-# kwargs), `@` (decorator), `->` (return annotation).
+# Operators in longest-match order: CPython's operator tokens (its
+# `token` module), `...` among them.
 operators = [
-    "//=", "**=",
+    "...", "//=", "**=",
     "<<=", ">>=",
     "<<", ">>",
     "==", "!=", "<=", ">=",
-    "+=", "-=", "*=", "/=", "%=",
+    "+=", "-=", "*=", "/=", "%=", "@=",
     "&=", "|=", "^=",
     ":=", "->", "//", "**",
     "=", "+", "-", "*", "/", "%",
@@ -98,6 +90,7 @@ kind = "string"
 match = "pair"
 start = "\"\"\""
 end = "\"\"\""
+escape = "\\"
 
 
 [[rules]]
@@ -105,6 +98,7 @@ kind = "string"
 match = "pair"
 start = "'''"
 end = "'''"
+escape = "\\"
 
 
 [[rules]]

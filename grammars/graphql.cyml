@@ -27,12 +27,9 @@
 # `@skip`, `@requires(fields: …)` etc. tokenize as a single
 # ident. Same call as Java / Kotlin / Zig.
 #
-# Known gaps (not triggered by the stand-in):
-#   - FloatValue (`3.14`, `1.5e3`) is one number since 2.7.0
-#     (`number_float`, ADR 0026); it was number + `.` + number.
-#   - Custom directive bodies are tokenized as ident + arg
-#     list; renderers can re-pair the directive form by token
-#     text.
+# Known limit: in a block string a `\` escapes any byte after it, where
+# GraphQL knows only `\"""`. So `\\"""`, a backslash before an escaped
+# triple quote, closes the string early.
 
 [grammar]
 name = "graphql"

@@ -2,6 +2,7 @@
 
 **Status:** Accepted
 **Date:** 2026-08-23
+**Amended:** 2026-12-24 (v1.14.0) — in-place condition 7, extended attributes
 **Tags:** security, data-integrity, filesystem, v1.8.4
 
 ---
@@ -68,8 +69,9 @@ The save path is:
 1. `stat` the target. If it does not exist, take the atomic path.
 2. Take the **in-place** path if any of the conditions below holds.
 3. Otherwise: create a sibling temp with `O_EXCL`, `fchmod` it to the
-   target's mode, write every byte, `fsync`, `close`, `rename` over the
-   target, then `fsync` the containing directory. On any failure, unlink
+   target's mode, compare the extended attributes of the two (condition
+   7), write every byte, `fsync`, `close`, `rename` over the target, then
+   `fsync` the containing directory. On any failure, unlink
    the temp and return the error — **the original is untouched**.
 
 ### The in-place conditions, and why each is on the list
@@ -82,16 +84,51 @@ The save path is:
 | 4 | Target is owned by a **different uid** than the process | Rename silently transfers ownership to the writer. Matters most under `sudo`, which is exactly when it is least welcome |
 | 5 | The temp **cannot be created** next to the target | A writable file in a non-writable directory. Discovered by attempting, not pre-checked — the pre-check would be its own TOCTOU |
 | 6 | Target platform is **agnos** | No `fchmod`, no uid in its `stat`, and `fsync` is a whole-system `sync()`. A platform that cannot preserve mode should not be silently resetting it |
+| 7 | The target's **extended attributes** are not the ones the temp has (since 1.14.0) | `rename` drops what only the target has: a user attribute, a POSIX ACL, an SELinux label. It also brings in what only the temp has: a directory's default ACL gives every new file an ACL, and the target may have none |
 
 Conditions 1–4 are checked from a single `stat`, plus one `readlink`
 probe for the symlink test. Condition 5 is the `O_EXCL` open failing.
 Condition 6 is a compile-time `#ifdef`.
 
+Condition 7 compares the two files, name for name and byte for byte, after
+the `fchmod`, because that call rewrites the mask of an ACL. It compares
+instead of asking "has the target any?", because with SELinux every file has
+a label. A new file in the same directory normally gets the same one, so an
+ordinary save there stays atomic. When the attributes differ, or cannot be
+read, nothing has been written yet: the temp is unlinked and the save goes in
+place. A filesystem without extended attributes counts as a file that has
+none.
+
+A rename needs no write permission on the target, only on its directory, so a
+read-only file of the user's own has been saveable since 1.8.4. Condition 7
+must not take that away for the sake of an attribute. When the open in place is
+refused, cyim gives the owner the write bit, opens the file, and sets the old
+mode again before it cuts and writes the file; the open descriptor stays
+writable. vim's `:w!` lends the bit in the same way. If cyim is ended between
+the two mode changes, the write bit stays set. The other conditions do not do
+this: a read-only file with two names, for one, is refused as it always was.
+
+Two cases are left where condition 7 costs something:
+
+- **A program that is running** cannot be written in place, because the kernel
+  refuses to open it for writing (`ETXTBSY`). If it also has attributes that a
+  new file would not have, the save fails and the file is not touched. From
+  1.8.4 to 1.13.2 it was replaced by a new file without them. Refusing is right
+  here: the user can stop the program and save again, but would not notice a
+  lost attribute.
+- **File capabilities** (`security.capability`) do not survive either way. The
+  kernel removes them from any file that is written to.
+
+Copying the attributes onto the temp was the alternative. It would keep more
+saves atomic, but not every attribute can be written by every user, so the
+in-place path would stay necessary, and a half-copied set is a new way to get
+an ACL wrong. The comparison only reads.
+
 **The in-place path is not a degraded path.** It is 1.8.3's
-`buf_save_file` unchanged: loop until every byte lands, `fsync`, check
-`close`, return negative on failure. What the caller loses in that mode
-is the *guarantee that a failure leaves the original intact* — which is
-exactly the guarantee the conditions above say cannot be provided
+`buf_save_file`, unchanged but for the read-only case above: loop until every
+byte lands, `fsync`, check `close`, return negative on failure. What the caller
+loses in that mode is the *guarantee that a failure leaves the original intact*
+— which is exactly the guarantee the conditions above say cannot be provided
 without breaking something the user cares about more.
 
 ### What callers can rely on
@@ -111,7 +148,7 @@ the plugin ABI.
 |---|---|---|---|
 | **A.** Status quo — in place, failures reported | Nothing | Nothing. A full disk still destroys the file | Rejected: this is R-1 |
 | **B.** Always temp + rename | Symlinks, hardlinks, mode, ownership, non-writable directories | Simplest code | Rejected: trades a rare failure for four common ones |
-| **C.** Atomic by default, enumerated in-place fallback | One `stat` + one `readlink` per save; six conditions to keep correct | Atomicity where it is safe, correctness where it is not | **Chosen** |
+| **C.** Atomic by default, enumerated in-place fallback | One `stat` + one `readlink` per save, and since 1.14.0 two `listxattr`; seven conditions to keep correct | Atomicity where it is safe, correctness where it is not | **Chosen** |
 | **D.** A user-facing option, vim's `backupcopy=` | A config key, its documentation, and a way for users to choose wrong | Control for the person who needs it | Deferred — see below |
 
 **On D.** vim ships `backupcopy=yes|no|auto` and defaults to `auto`,
@@ -148,13 +185,10 @@ accept from a directory than a colour.
 
 ### Residuals
 
-- **Extended attributes and ACLs are not preserved** across the atomic
-  path. `fchmod` carries the permission bits; xattrs, POSIX ACLs and
-  SELinux labels are not copied. A file with a non-trivial ACL is
-  therefore best saved in place — but cyim cannot currently *detect*
-  one without an `listxattr`/`getxattr` surface the stdlib does not
-  expose. Recorded as **R-1a**. The exposure is narrow: it needs a file
-  with an ACL, owned by the invoking user, not a symlink, not hardlinked.
+- **Extended attributes** (R-1a) were a residual from 1.8.4, whose stdlib had
+  no way to list them, until 1.14.0. A save over a file with an ACL now goes
+  in place (condition 7), which keeps the ACL and gives up the guarantee that
+  a failed save leaves the old content.
 - **agnos saves in place** (condition 6) and therefore keeps R-1 on that
   target. Its `xfsync` is already a whole-system `sync()`, so crash
   durability there is coarse regardless. Revisit when agnos grows

@@ -1,41 +1,24 @@
 # crystal — Crystal tokenizer grammar
 #
-# Rule scheme per ADR 0005. Crystal is a Ruby-shaped language
-# with static types and ahead-of-time compilation. Tokenizer
-# surface:
+# Rule scheme per ADR 0005. Stand-in corpus (ADR 0006):
+# tests/corpus/concept.cr — vidya ships no Crystal sample.
 #
-#   - `#` line comments. (No block comments — Crystal follows
-#     Ruby's "no /* */" convention.)
-#   - Strings: `"..."` with `#{expr}` interpolation, `\` escapes.
-#   - Char literals: `'C'`, `'\n'`, `'\u{e9}'` — single Unicode
-#     code point. ADR 0010's char_literal default.
-#   - Symbols: `:foo`, `:hello world` (rare quoted form).
-#     Tokenize as `:` punct + ident; theme can re-pair.
-#   - Methods/idents end in `?` or `!` by convention
-#     (`empty?`, `nil?`, `push!`). `?` and `!` go in
-#     ident_cont so the whole name is one token.
-#   - Type literals: `Array(Int32)`, `Hash(String, Int32)`.
-#     Tokenize as ident + paren + ident — same shape as method
-#     calls; coverage holds.
-#   - Tuples: `{1, 2, 3}` — `{` `}` are punctuation.
-#   - Macros: `macro foo(...) ... end` and `{% ... %}` /
-#     `{{ ... }}` for ECR-style metaprogramming. `{%` and
-#     `{{` markers are short pair rules; we don't model them
-#     yet (would need pair rules).  Documented limitation.
-#   - Instance / class vars: `@var`, `@@var` are one ident each
-#     (`@` in ident_start and, since 2.7.1, ident_cont).
+#   - `#` line comments; Crystal has no block comments.
+#   - Strings `"…"` and command literals `` `…` ``, both with backslash
+#     escapes; `#{…}` stays inside the string (ADR 0003).
+#   - Character literals `'c'`, `'\n'`, `'\u{e9}'` (ADR 0010).
+#   - `@` starts and continues an identifier (`@x`, `@@y`); `?` and `!`
+#     continue one (`empty?`, `push!`). A symbol `:foo` is `:` + ident.
+#   - Macro markers `{%`, `%}`, `{{` and `}}` are their single bytes.
+#   - `select` and `with` are identifiers: both are method names too.
 #
-# Stand-in corpus per [ADR 0006](../docs/adr/0006-standin-corpus-policy.md):
-# `tests/corpus/concept.cr` exercises classes, modules,
-# generics, blocks, control flow, all literal forms.
-#
-# Known gaps:
-#   - **Heredocs** `<<-EOF ... EOF`. Not declared here;
-#     ruby.cyml's heredoc rule (ADR 0030) is the model.
-#   - **String interpolation** `#{expr}` — body tokenizes as
-#     part of the surrounding string. Same trade-off as JS
-#     template literals.
-#   - **Macro markers** `{% %}` and `{{ }}`.
+# Known limits — the scanner cannot tell these from operators, so a quote
+# or `#` in one opens a string or comment over the code after it:
+#   - Regex literals (`/"/`) and percent literals (`%(6" pipe)`).
+#   - Heredoc bodies (`<<-EOF … EOF`), which are read as code.
+# Also:
+#   - `n!=0` without spaces is `n!` `=` `0`.
+#   - `&-` is `&` `-`, so that `&->f` keeps its `->`.
 
 [grammar]
 name = "crystal"
@@ -45,7 +28,7 @@ extensions = [".cr"]
 shebang = false
 whitespace = true
 
-# `@` in ident_start and ident_cont: `@x`, `@@y` (2.7.1).
+# `@` in ident_start and ident_cont: `@x`, `@@y`.
 # `?` and `!` in ident_cont: method-name suffixes
 # (`is_a?`, `push!`).
 ident_start = "A-Za-z_@"
@@ -56,7 +39,7 @@ number_0x      = true
 number_0b      = true
 number_0o      = true
 number_float   = true      # `1.5`, `1e5`, `2.5e-3` as one number (ADR 0026)
-# Type suffixes join the literal: `1_i32`, `1u8`, `2.5f32` (2.9.7).
+# Type suffixes join the literal: `1_i32`, `1u8`, `2.5f32`.
 number_suffixes = ["i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "f32", "f64"]
 number_separator = "_"    # `1_000` (ADR 0026)
 
@@ -68,15 +51,14 @@ char_literal  = true
 operators = [
     "<=>", "===",
     "==", "!=", "=~", "!~",
-    # The compound assignments on the `**=` line below shadowed
-    # nothing until 2.5.2 moved them here: `<<` / `>>` / `&&` / `||`
-    # matched first and `<<=` came out `<<` + `=` (audit P2-7).
     "<<=", ">>=", "&&=", "||=",
     "<=", ">=", "<<", ">>",
     "&&", "||",
-    "+=", "-=", "*=", "/=", "%=",
-    "**=",
-    "**",
+    "**=", "//=", "&+=", "&-=", "&*=",
+    "+=", "-=", "*=", "/=", "%=", "|=", "&=", "^=",
+    # Wrapping arithmetic. Not `&-`: see `&->f` in the header.
+    "&**", "&+", "&*",
+    "**", "//",
     "->", "=>",
     "...", "..",
     "::",
@@ -117,7 +99,7 @@ match = "words"
 words = [
     # Declarations
     "def", "class", "module", "struct", "enum", "lib", "fun",
-    "alias", "macro", "type",
+    "alias", "macro", "type", "union", "annotation", "forall",
     "abstract", "private", "protected",
     "getter", "setter", "property",
     "extend", "include", "require",
@@ -130,16 +112,12 @@ words = [
     "true", "false", "nil",
     "self", "super",
     # Type-introspection keywords
-    "as", "is_a?", "nil?", "responds_to?",
-    "typeof", "sizeof", "pointerof", "instance_sizeof",
-    "uninitialized", "out", "of",
-    # Logical (Crystal also accepts `&&` / `||` operators)
-    "and", "or", "not",
-    "in",
+    "as", "as?", "is_a?", "nil?", "responds_to?",
+    "typeof", "sizeof", "pointerof", "instance_sizeof", "offsetof",
+    "uninitialized", "out", "of", "in", "asm",
 ]
 
-# Command literal `` `echo hi` `` — Crystal inherits Ruby's backtick
-# subshell form.
+# Command literal: a string.
 [[rules]]
 kind = "string"
 match = "pair"

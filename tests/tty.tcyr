@@ -117,8 +117,37 @@ fn main() {
     assert_eq(load8(&ib + 2), 0x32, "[2] '2'");
     assert_eq(load8(&ib + 3), 0x34, "[3] '4'");
 
+    test_stat_in_back();
+
     return assert_summary();
 }
 
+# `_stat_in_back` on a literal line.
+fn in_back(line): i64 { return _stat_in_back(line, strlen(line)); }
+
+# Whose terminal is it? Read by the handler for the signals that end cyim
+# (1.14.0). The PTY tests ask the kernel; these are the lines it seldom gives.
+fn test_stat_in_back(): i64 {
+    #ifdef CYRIUS_TARGET_LINUX
+    test_group("/proc/<pid>/stat: in the background, or not");
+    #                pid  name  st ppid pgrp sess tty  tpgid
+    assert_eq(in_back("70 (cyim) S 60 70 60 34816 70 4194304 9\n"), 0, "its own group is in front");
+    assert_eq(in_back("70 (cyim) S 60 70 60 34816 60 4194304 9\n"), 1, "the shell's group is in front");
+    assert_eq(in_back("71 (cyim) S 70 70 60 34816 70 4194304 9\n"), 0, "a member of the group in front");
+    assert_eq(in_back("70 (cyim) S 60 70 60 34816 7 4194304 9\n"), 1, "a group number that is a prefix");
+    assert_eq(in_back("70 (a) S 1 5 5 5 5) S 60 70 60 34816 70 0 9\n"), 0, "a name that looks like fields, in front");
+    assert_eq(in_back("70 (a) S 1 5 5 5 5) S 60 70 60 34816 60 0 9\n"), 1, "a name that looks like fields, behind");
+    assert_eq(in_back("70 (cyim) S 60 70 60 34816 60"), 1, "the line ends after the field");
+    assert_eq(in_back("70 (cyim) S 60 70 60 0 0 4194304 9\n"), 0, "no group in front");
+    assert_eq(in_back("70 (cyim) S 60 0 60 34816 60 4194304 9\n"), 0, "a group from outside the namespace");
+    assert_eq(in_back("70 (cyim) S 60 70"), 0, "a line cut short");
+    assert_eq(in_back("70 (cyim) S 60 70 60 34816 70x 4194304 9\n"), 0, "a letter is not a digit");
+    assert_eq(in_back("70 cyim S 60 70 60 34816 60 4194304 9\n"), 0, "no name in brackets: not such a line");
+    assert_eq(in_back(""), 0, "nothing read");
+    assert_eq(_stat_in_back("70 (cyim) S 60 70 60 34816 60", 0 - 9), 0, "a read that failed");
+    #endif
+    return 0;
+}
+
 var exit_code = main();
-syscall(60, exit_code);
+syscall(SYS_EXIT, exit_code);

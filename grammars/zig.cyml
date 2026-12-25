@@ -1,32 +1,25 @@
 # zig — Zig tokenizer grammar
 #
-# Rule scheme per ADR 0005. Close in shape to rust.cyml + go.cyml —
-# C-family operator set with Zig-specific additions.
+# Rule scheme per ADR 0005. Close in shape to rust.cyml + go.cyml, with
+# Zig's operator set and reserved words.
 #
-# Scope: covers what vidya's content/lexing_and_parsing/zig.zig
-# exercises (line / `///` doc comments, double-quoted strings, the
-# standard operator set, plus a subset of Zig's reserved-word
-# table sufficient for the corpus).
+# Corpus: tests/corpus/zig.zig (vidya-backed).
 #
-# Builtins: `@` is in `ident_start` so `@import`, `@as`,
-# `@divTrunc`, `@TypeOf`, etc. tokenize as a single `ident`. The
-# bare `@` doesn't appear standalone in legal Zig — adding it to
-# ident_start is the same pragmatic move as `$` for Rust macros
-# (see ADR 0007).
+# `@` is in `ident_start`: a builtin (`@import`, `@TypeOf`) is one
+# identifier, not a keyword (as ADR 0004 has it for shell builtins).
+# `///` and `//!` doc comments are comments.
 #
-# Doc comments: Zig uses `///` for top-level docs and `//!` for
-# container docs. Both start with `//`, so the existing line-comment
-# rule consumes them. Theme renderers wanting to distinguish doc vs
-# regular comments can post-process the comment-token text.
+# `async` and `await` are identifiers: Zig 0.17 no longer reserves them,
+# and they are method names of its standard library. `true`, `false`,
+# `null` and `undefined` are keywords here, names of values in Zig.
 #
-# Known gaps for future ADRs (not triggered by the vidya sample):
-#   - Builtins as a distinct kind. `@import` tokenizes as `ident`,
-#     not `keyword`. Same call as ADR 0004 — themes can apply a
-#     secondary palette via the `@` prefix.
+# Known limits:
+#   - A quoted identifier (`@"while"`) is the identifier `@` and a string.
+#   - Hexadecimal floats split at the `p`: `0x1p-3`.
 
 [grammar]
 name = "zig"
-extensions = [".zig"]
+extensions = [".zig", ".zon"]
 
 [defaults]
 shebang = false
@@ -56,18 +49,20 @@ char_literal = true
 
 # Operators in longest-match order. Zig-specific: `=>` (switch
 # arms), `**` (pointer-to-pointer / array repetition), `++`
-# (concatenation), `..` (range), saturating `+|` `-|` `*|`,
-# wrapping `+%` `-%` `*%`, plus the standard C-family comparison /
-# bitwise / assignment set.
+# (concatenation), `..` / `...` (ranges), `.*` (dereference),
+# saturating `+|` `-|` `*|` `<<|`, wrapping `+%` `-%` `*%`, plus the
+# standard C-family comparison / bitwise / assignment set.
 operators = [
+    "<<|=",
     "<<=", ">>=",
     "+%=", "-%=", "*%=",
     "+|=", "-|=", "*|=",
+    "...", "<<|",
     "<<", ">>",
     "&&", "||",
     "==", "!=", "<=", ">=",
     "=>", "->",
-    "++", "**", "..",
+    "++", "**", "..", ".*",
     "+%", "-%", "*%",
     "+|", "-|", "*|",
     "+=", "-=", "*=", "/=", "%=",
@@ -115,11 +110,11 @@ words = [
     "try", "catch", "orelse", "error", "unreachable",
     # Composite types
     "struct", "union", "enum", "opaque",
-    # Async (kept for completeness; pre-0.11 era keywords)
-    "async", "await", "suspend", "resume", "nosuspend",
+    # Coroutines
+    "suspend", "resume", "nosuspend",
     # Linkage / layout
-    "linksection", "callconv", "align", "allowzero", "volatile",
-    "noalias",
+    "linksection", "addrspace", "callconv", "align", "allowzero",
+    "volatile", "noalias",
     # Misc
     "test", "usingnamespace", "asm",
     # Boolean / null / undefined literals

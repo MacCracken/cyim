@@ -4,6 +4,169 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.14.0] — 2026-12-24
+
+**cyrius 6.7.24, and what it cleared.** A save keeps a file's extended
+attributes and ACLs, `--regex=bre` has GNU's operators and backreferences, and
+the language server starts with a clean signal state. This cut also fixes
+BUG-010, a terminal left raw when a signal ends cyim, and regex searches that
+gave up and said "not found". "Before" below is the released 1.13.2.
+
+Audit: [`docs/audit/2026-12-24-1.14.0-audit.md`](docs/audit/2026-12-24-1.14.0-audit.md).
+
+### What a script may notice
+
+| Call | 1.13.2 | 1.14.0 |
+|---|---|---|
+| `--regex=bre` with `\+` `\?` `\|` `\w` `\b` | The plain character: `a\+b` found `a+b` | GNU's operators: `a\+b` finds `ab` and `aab`. For a plain `+` write `+` |
+| `--regex=bre` with `\(ab\)\1` | "invalid regex pattern", exit 2 | Finds `abab` |
+| `--regex=bre` with several matches from one start | The first one found: `xa*\(ab\)*` took `xaaa` of `xaaab` | The longest: `xaaab` |
+| `--regex=pcre`, and the search needs too many steps | "OLD not found" (4), no match (1), or a partial `--replace-all` with exit 0 | Exit 2, a message, nothing written |
+| Saving a file that has an ACL or another extended attribute | A new file without it | The same file, written in place |
+| The same, and the file is a program that is running | A new file without it | "save failed", exit 1, nothing changed |
+| SIGTERM, SIGHUP or SIGINT to the editor | Ends at once, terminal raw | Terminal restored, then ends by that signal |
+
+### Fixed — BUG-010: a signal from outside left the terminal raw
+
+Found by darshana 1.8.1's audit. A closing terminal, or `kill`, ended cyim
+before its teardown: raw mode on, alternate screen not left.
+
+- **The fix.** SIGHUP, SIGINT and SIGTERM have a handler. It puts the terminal
+  back and then lets the same signal end cyim, so cyim's parent sees the same
+  status as before.
+- **It does not wait for the main loop.** cyim ends as promptly as before while
+  a language server does not answer or does not read. On a terminal that nobody
+  reads, it stops trying to leave the alternate screen after half a second.
+- **A second signal does not cut it short.** GNU `timeout 60 cyim file` sends
+  one to cyim and then one to the whole process group.
+- **In the background it leaves the terminal alone.** After `cyim file &` or a
+  stop, the terminal belongs to the shell. `kill %1` ends cyim there too.
+- **`--probe`**, which is raw for 50 ms, is protected in the same way.
+- **A signal that cyim's parent ignores stays ignored** (`nohup cyim …`).
+- **As process 1 of a container** cyim exits with 143, 129 or 130. 1.13.2 ran
+  on: the kernel drops such a signal when process 1 has no handler for it.
+- **Unsaved changes are still lost.** Writing them somewhere is a design
+  decision of its own (roadmap § Demand-gated).
+- agnos is unchanged. It has no signal handlers.
+
+### Fixed — a save dropped extended attributes and ACLs (R-1a)
+
+Since 1.8.4 a save writes a new file and renames it over the old one, and the
+new one did not have what `setfattr`, `setfacl` or an SELinux relabel had put
+on the old. The [ADR 0006](docs/adr/0006-atomic-save.md) list of files that are
+written in place has a seventh entry: the attributes of the two files differ.
+
+- **Compared, not copied.** With SELinux every file has a label, and a new file
+  in the same directory normally gets the same one. Such a save stays atomic.
+- **The other direction too.** A directory's default ACL gives every new file
+  an ACL. A save there no longer puts one on a file that had none.
+- **A read-only file of your own is still saved**, with or without attributes.
+  A rename does not ask for the file's write permission, and a write in place
+  does. So cyim gives itself that permission for the moment it opens the file,
+  and takes it back before it writes.
+- **What it costs.** A write that fails half way through such a file leaves it
+  half written, as with symlinks and hardlinks. And a program that has
+  attributes cannot be saved while it runs, because the kernel lets nobody
+  write into it.
+- **File capabilities are not kept.** The kernel removes them from any file
+  that is written to. 1.13.2 lost them too.
+
+### Fixed — a regex search that gave up said "not found"
+
+`pcre` searches by backtracking and stops after a number of steps, and so does
+`bre` with a backreference, which is new in this release. cyim took a search
+that had stopped for one that found nothing.
+
+- **`--replace-all` could change part of a file** and exit 0. `--replace`
+  answered "OLD not found" for text that was there. `--grep` left the line out.
+  All three now say that the search gave up, and exit 2. A replace verb writes
+  nothing then.
+- **The limit grows with the text.** It was 1,000,000 steps for a search, which
+  ordinary patterns used up after about 300 KB of a file. It is now 128 steps
+  more for each byte of the text. So a hard pattern on a text of several
+  megabytes can run for tens of seconds before it gives up.
+
+### Changed — the regex engines
+
+They come with the toolchain: niyama 1.1.0 → 1.2.3, and the stdlib's own regex
+for `ere`.
+
+- **`bre` is POSIX's grammar with GNU's operators.** Besides the rows above,
+  `^*` finds a line that starts with `*`, where it matched every line.
+  `tests/cli_smoke.sh` holds cyim against GNU grep and GNU sed for these.
+- **`ere`, `bre`, `re2` and `vim` search a line once.** They started over at
+  each byte. `a.*b` over a line of 8,000 `a` took 16 to 18 seconds in each of
+  them, and takes 5 to 14 ms.
+- **Text that is not UTF-8** is read strictly by `re2`, `pcre`, `vim` and
+  `fuzzy`: an overlong form is no letter any more.
+
+### Fixed — the language server
+
+All three come with cyim-lsp 1.5.6; cyim had asked for the first two.
+
+- **It starts with no signals blocked.** It had inherited cyim's blocked
+  SIGWINCH and SIGPIPE.
+- **A server that will not start is started once, not at every edit.**
+  `:lsp-restart` tries again. A PTY test with a server that ends at once counted
+  11 starts with 1.13.2, and one now.
+- **`:lsp-find-refs` and `:lsp-goto-def` wait up to 5 seconds** for the answer.
+  They gave up after some milliseconds, and ended in "no response from server"
+  while the server was still compiling the file.
+
+### Changed
+
+- **Toolchain `6.7.18` → `6.7.24`**, **vyakarana `2.10.0` → `2.10.2`**,
+  **cyim-lsp `1.5.5` → `1.5.6`**, **darshana `1.7.0` → `1.8.1`**.
+- **Highlighting.** vyakarana 2.10.2 changes tokens in 45 of its 49 grammars. An
+  apostrophe in HTML, XML, YAML or INI text no longer colours what follows as a
+  string, and keyword lists were checked against each language. `grammars/` is
+  re-synced from the tag. The file names that it newly knows (`.pyi`, `.mts`,
+  `Rakefile`, …) are not in cyim's own table yet.
+- **`lib/niyama.cyr` is vendored**, with six leaves that it and the bundles
+  need, so `cyrius.lock` covers the regex engines: 43 rows → 50. From 1.11.0 on
+  the compiler had taken them from the toolchain's own folder.
+- **The resize watch uses the stdlib's `epoll_event_set` / `epoll_event_data`**
+  instead of its own copy of the two event layouts.
+- **`cyrius build` without arguments writes `build/cyim`.** It wrote `cyim` into
+  the root of the repository, and such a binary had been committed there. It is
+  gone.
+- **The workflows download the toolchain's installer to a file and then run
+  it.** In `curl | sh` a failed download left the shell an empty script, which
+  succeeds.
+- **Test programs end in `SYS_EXIT`,** not in a literal 60, which is another
+  call on agnos.
+
+### Sizes and speed
+
+| DCE build | 1.13.2 | 1.14.0 |
+|---|---:|---:|
+| x86_64 | 1,092,568 B | 712,168 B |
+| agnos | 1,072,704 B | 678,536 B |
+| aarch64 | 1,551,360 B | 1,113,584 B |
+
+Highlighting cyim's own `src/cli.cyr` (112 KB) takes 5.4 ms, 42 ms before. The
+other benches take 7 to 28 % less time. Both compare the fastest of several
+alternating runs on a loaded machine ([`BENCHMARKS.md`](BENCHMARKS.md)).
+
+### Checks
+
+1.13.2 → 1.14.0: `cyrius test` 25 suites, 1,521 → 1,620 assertions, the same
+number under qemu-aarch64; fuzz 6 → 6; `tests/cli_smoke.sh` 272 → 313;
+`tests/integration_smoke.py` 75 → 94 PASS lines (one is skipped where a user may
+not make a namespace); LSP smoke 13 → 13; 0 warnings.
+
+### Documentation
+
+- **`docs/guides/usage.md`** showed `'pub fn \1'` as a replacement. NEW is
+  literal text in every flavor and always was. The guide also said that no
+  flavor has backreferences; `pcre` had them.
+- **`Ctrl-z` does not suspend cyim**, as the guides said. Raw mode makes it a
+  key.
+- The README's build section gave test counts of an old release.
+- **Roadmap.** The items this cut closes are gone, and the next lines are
+  1.14.x and 1.15.x. cmdit can refuse a repeated flag (`cmdit_once`), which the
+  2.0.0 section denied.
+
 ## [1.13.2] — 2026-12-10
 
 ### Changed

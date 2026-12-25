@@ -1,20 +1,24 @@
 # shell — bash / sh / zsh / dash tokenizer grammar
 #
-# Keep comments here short; rationale lives in the ADRs. (Through 2.8.0
-# they were parsed on every grammar load; the compacted blobs drop them
-# since 2.9.0, ADR 0029.)
+# Regression bar: on tests/corpus/shell.sh the tokens are byte-identical
+# to the hand-coded oracle src/grammars/shell.cyr (smoke checks it). Not
+# equivalent in general: heredocs, backtick strings, `$'…'`, UTF-8
+# words, form feeds and vertical tabs, and a leading byte order mark are
+# handled here only, and a first line that starts with `#![` is a comment
+# here, a shebang there.
 #
-# Regression bar: on tests/corpus/shell.sh, tokens are byte-identical to
-# the hand-coded oracle src/grammars/shell.cyr (smoke checks it). Not
-# equivalent in general: backticks, UTF-8 words and heredocs are handled
-# here only.
+# `#` opens a comment only at word start (ADR 0022); a heredoc body is one
+# string token (ADR 0023); `$'…'` is one string, its `\'` an escaped quote.
 #
-# `#` opens a comment only at word start (ADR 0022); heredocs are one
-# string token (ADR 0023). Both 2.6.0.
+# Known limits:
+#   - Expansions inside `"…"`, `` `…` `` and heredocs stay in the string
+#     (ADR 0003), so a `"` nested in `"$(cmd "x")"` ends it early.
+#   - `$"…"` is `$` + a string; `sed` and `awk` programs are plain strings.
 
 [grammar]
 name = "shell"
 extensions = [".sh", ".bash", ".zsh"]
+filenames = [".bashrc", ".bash_profile", ".zshrc", ".profile", ".zprofile"]
 shebangs = ["sh", "bash", "zsh", "dash"]
 
 [defaults]
@@ -37,7 +41,7 @@ number_0x      = true
 number_0b      = true
 number_0o      = true
 
-# `$X`, X in #?@!*$- or 0-9, is one 2-byte operator (digits since 2.6.0).
+# `$X`, X in #?@!*$- or 0-9, is one 2-byte operator.
 special_vars = true
 
 # Operators in longest-match order. The scanner tries them in this
@@ -47,7 +51,7 @@ operators = [
     "&&", "||", "==", "!=", "=~", "<=", ">=", ">>", "<<", "<>",
     "++", "--", "+=", "-=", "*=", "/=", "%=", "->",
     "=", "|", "&", "<", ">", "+", "-", "*", "/", "%", "!", "~",
-    # Escapes outside quotes, ahead of the bare `\` (2.6.0).
+    # Escapes outside quotes, ahead of the bare `\`.
     "\\\\", "\\\"", "\\'", "\\`", "\\$", "\\#", "\\ ",
     "?", "@", "^", "\\",
     # `#` not at word start: `${#v}`, `${x#p}`, `a#b` (ADR 0022).
@@ -85,6 +89,15 @@ kind = "string"
 match = "pair"
 start = "\""
 end = "\""
+escape = "\\"
+
+
+# `$'…'`: backslash escapes, so `$'it\'s'` is one string; a plain `'…'` has none.
+[[rules]]
+kind = "string"
+match = "pair"
+start = "$'"
+end = "'"
 escape = "\\"
 
 

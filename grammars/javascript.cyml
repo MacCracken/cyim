@@ -1,31 +1,36 @@
 # javascript — JavaScript tokenizer grammar
 #
-# Rule scheme per ADR 0005. JavaScript is TypeScript minus the
-# type-declaration layer (interface / type / enum / namespace /
-# visibility modifiers). Shares the defaults: same ident class,
-# same operators, same three string types. The differences from
-# typescript.cyml are the keyword list and the `#!` line: javascript
-# routes `node` scripts and reads a leading `#!` as one token (2.6.2).
+# Rule scheme per ADR 0005. TypeScript without the type layer: the same
+# defaults, operators and strings, a shorter keyword list, and the `node`
+# and `deno` interpreter routes.
 #
-# Corpus: tests/corpus/concept.js (hand-rolled stand-in per
-# ADR 0006 — vidya doesn't yet ship a JS reference sample).
+# Corpus: tests/corpus/concept.js (hand-rolled stand-in per ADR 0006 —
+# vidya ships no JS sample).
 #
-# Known gaps (same as typescript.cyml):
-#   - Template literal interpolation `${expr}` — flat string.
-#   - Regex literals `/pat/flags` — not handled; `\` is an operator
-#     so escapes inside regex don't error, but regex isn't a
-#     distinguished token.
-#   - JSX — not handled; no bundled grammar covers it.
+# The keywords are ECMAScript's reserved words, `enum` aside (a script
+# cannot use it as one), and `let`, `static`, `async`, `of`, `from`, `as`
+# and `undefined`. `get` and `set` are identifiers: in real JavaScript
+# they are names more often than accessors.
+#
+# Known limits:
+#   - A regex literal (`/pat/flags`) is not a token: telling it from a
+#     division needs the token before it. Its characters read as code, so
+#     a quote or a backtick inside one opens a string, and an unescaped
+#     `//` or `/*` a comment, that can run to the end of the file.
+#   - Template literals (`` `a ${b}` ``) are one string; the `${…}` in it
+#     is not re-tokenized (ADR 0003). A template nested in the `${…}`
+#     ends the outer string at its first backtick: its text reads as
+#     code, and a quote in it opens a string that can run on.
+#   - JSX is read as plain JavaScript.
 
 [grammar]
 name = "javascript"
 extensions = [".js", ".mjs", ".cjs"]
-shebangs = ["node"]
+shebangs = ["node", "deno"]
 
 [defaults]
 # `#!/usr/bin/env node` routes here, and ES2023 makes a leading `#!`
-# line a comment, so it is one token rather than operator soup
-# (`#` `!` `/` `usr` …, 2.6.1 and earlier).
+# line a comment, so it is one token rather than operators and words.
 shebang = true
 whitespace = true
 
@@ -42,9 +47,9 @@ number_0x      = true
 number_0b      = true
 number_0o      = true
 number_float   = true      # `1.5`, `1e5`, `2.5e-3` as one number (ADR 0026)
-number_lead_dot = true    # `.5` (ADR 0026, 2.9.7)
-number_trail_dot = true   # `1.`, `1.e5`; `1..2` and `1.max` stay split (2.9.7)
-# Type suffixes join the literal: BigInt `10n` (2.9.7).
+number_lead_dot = true    # `.5` (ADR 0026)
+number_trail_dot = true   # `1.`, `1.e5`; `1..2` and `1.max` stay split
+# Type suffixes join the literal: BigInt `10n`.
 number_suffixes = ["n"]
 number_separator = "_"    # `1_000` (ADR 0026)
 
@@ -52,7 +57,7 @@ special_vars = false
 
 # Operators: identical to typescript.cyml.
 operators = [
-    "===", "!==", "...", "**=",
+    ">>>=", "===", "!==", "...", "**=",
     "&&=", "||=", "??=",
     "**", "??", "?.",
     "<<=", ">>=", ">>>",
@@ -63,9 +68,8 @@ operators = [
     "+=", "-=", "*=", "/=", "%=",
     "&=", "|=", "^=",
     "=>",
-    # `\/` — a regex's escaped slash (the regex literal itself is not a
-    # token, ADR 0003): through 2.9.11 `/^\/*|\/*$/` opened a `/*` comment
-    # at its `/*` and `\//` a line comment (2.9.12 audit, reviewer A).
+    # `\/` — a regex's escaped slash, one token so that the `\/*` in
+    # `/^\/*$/` does not open a block comment, nor `\//` a line comment.
     "\\/",
     "=", "+", "-", "*", "/", "%",
     "!", "~", "&", "|", "^",
@@ -91,7 +95,7 @@ match = "line"
 start = "//"
 
 
-# Block comments `/* … */`, JSDoc's `/** … */` among them (2.9.3).
+# Block comments `/* … */`, JSDoc's `/** … */` among them.
 # ECMAScript's do not nest, so the pair rule's close at the first `*/`
 # is the spec's.
 [[rules]]
@@ -137,6 +141,7 @@ words = [
     "if", "else", "while", "for", "do",
     "switch", "case", "default", "break", "continue",
     "return", "throw", "try", "catch", "finally",
+    "with", "debugger",
     # OO / inheritance
     "extends",
     "new", "this", "super",

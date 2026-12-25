@@ -6,7 +6,10 @@
 #     only one).
 #   - `[section]` headers — `[` + ident + `]` punctuation.
 #   - `key = value` lines — `=` operator, value can be
-#     unquoted or `"..."`/`'...'` quoted.
+#     unquoted or `"..."`/`'...'` quoted. A quote opens a string
+#     after a blank, a `=` or another byte in its rule's
+#     `start_after`; elsewhere (`Don't`, `5" disk`) it is a
+#     punctuation token.
 #   - No real keywords. `true`/`false`/`null`/`yes`/`no`/`on`/
 #     `off` sometimes carry semantics, but it varies by parser
 #     dialect; we don't promote them.
@@ -26,6 +29,9 @@
 # rather than dialect-specific.
 #
 # Known gaps (not triggered by the stand-in):
+#   - A value that begins with an apostrophe (`msg = 'n Fout`) opens a
+#     string that runs to the next one, and a quote glued to the word
+#     before it (`index"0"`, in two ALSA topology files) opens none.
 #   - Multi-line values via line-continuation (`\` at end of
 #     line). Tokenizes as `\` operator + newline + content.
 #     Cosmetic; coverage holds.
@@ -46,9 +52,10 @@ whitespace = true
 
 # Section names and keys can have dots, dashes, and slashes
 # in some dialects; keep `_`/`-`/`.` in `ident_cont` so
-# `[auth.providers.github]` and `max-age` are single idents.
+# `[auth.providers.github]` and `max-age` are single idents. The `-`
+# is last in the class: between two bytes it would make a range.
 ident_start = "A-Za-z_"
-ident_cont  = "A-Za-z0-9_.-/"
+ident_cont  = "A-Za-z0-9_./-"
 
 number_decimal = true
 number_0x      = true
@@ -63,9 +70,7 @@ operators = [
     "=", ":", "+", "-", "*", "/",
     "<", ">",
     "&", "|", "@",
-    # `#` never fires: the `#` line-comment rule (step 2) claims
-    # every `#` first. Unreachable but harmless.
-    "!", "?", "#", "$",
+    "!", "?", "$",
     "\\",
     # INI values are free-form text to end of line: `%` drives
     # configparser interpolation (`%(name)s`), and `^`, backtick
@@ -75,19 +80,19 @@ operators = [
 
 punctuation = [
     "(", ")", "{", "}", "[", "]",
-    # `;` never fires: the `;` line-comment rule (step 2) claims
-    # every `;` first. Unreachable but harmless.
-    ";", ",", ".",
+    ",", ".",
+    # A separator in single quotes right after a word (`cut -d',' -f1`) is
+    # one token, or its second quote, after a byte that a string may follow,
+    # would open one that runs over the lines below. Not `" "`: that is more
+    # often the end of one string and the start of the next.
+    "' '", "','", "':'", "'='",
+    "\"", "'",
 ]
 
 
 # ── Rules ──────────────────────────────────────────────────────────
 
-# `;` line comment (classic INI form). Must come BEFORE the
-# `;` punctuation listing has any effect — the line-rule step
-# (step 2) fires before punctuation (step 9). For grammars
-# where `;` is also a statement terminator, the grammar would
-# need to choose; here we choose comment.
+# `;` line comment (classic INI form), wherever it stands.
 [[rules]]
 kind = "comment"
 match = "line"
@@ -100,10 +105,13 @@ match = "line"
 start = "#"
 
 
+# Quoted values and arguments. The double quote also follows `.` in ALSA's
+# configuration files (`SectionUseCase."HiFi"`).
 [[rules]]
 kind = "string"
 match = "pair"
 start = "\""
+start_after = " \t\n\r=:,([{."
 end = "\""
 escape = "\\"
 
@@ -112,4 +120,5 @@ escape = "\\"
 kind = "string"
 match = "pair"
 start = "'"
+start_after = " \t\n\r=:,([{"
 end = "'"

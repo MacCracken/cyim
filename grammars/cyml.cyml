@@ -51,9 +51,8 @@
 # language.
 #
 # Known gaps:
-#   - Multi-line TOML strings `"""…"""` / `'''…'''` are handled
-#     since 2.5.2 (the ADR 0008 rules toml uses) — this used to be a
-#     "not in the sample" gap, and vidya's field notes hit it hard.
+#   - A multi-line string that ends in a quote of its own
+#     (`"""say "hi""""`) closes one quote early, as in toml.cyml.
 #   - The body ends at a line starting `[[` (`end_before = "\n[["`).
 #     Through 2.5.1 it was `\n[`, so ANY body line starting `[` — a
 #     link, a reference definition, `[base, base+size)` in prose —
@@ -91,20 +90,17 @@ number_0x      = true
 number_0b      = true
 number_0o      = true
 number_float   = true      # `1.5`, `1e5`, `2.5e-3` as one number (ADR 0026)
+number_separator = "_"    # `1_000` (ADR 0026)
 number_datetime = true     # `1979-05-27T07:32:00Z` as one number (ADR 0026)
 
 special_vars = false
 unicode_ident = true
 char_literal  = false
 
-# Operators in longest-match order. `---` never fires: the
-# compose_region rule below (step 0c) claims every `---` before
-# the operator step runs — unreachable but harmless. `**` (markdown
-# bold) dates from the 1.9.0–2.3.0 union rule set, when this
-# grammar also scanned the bodies; bodies route to the markdown
-# grammar since 2.3.1, so here it can only match in header text.
+# Operators in longest-match order. (`---` is the compose_region
+# rule's below, never an operator.) These match in header text only:
+# bodies are the markdown grammar's.
 operators = [
-    "---",
     "**",
     "==", "!=", "<=", ">=",
     "=", "+", "-", "*", "/", "%",
@@ -148,11 +144,8 @@ start = "#"
 
 
 # Multi-line TOML strings, ahead of the single-quote rules (first
-# match wins). Same rules ADR 0008 gave toml. Since 2.5.2: vidya's
-# `field_notes` documents carry their bodies in `content = """…"""`
-# (148 of them in gotchas.cyml alone), and without these rules the
-# opener split into `""` + `"…`, every quote inside flipped string
-# parity, and seven vidya files exited 1 (2.5.2 audit P2-8).
+# match wins) — the rules ADR 0008 gave toml. vidya's `field_notes`
+# documents carry their bodies in `content = """…"""`.
 [[rules]]
 kind = "string"
 match = "pair"

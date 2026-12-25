@@ -1,4 +1,4 @@
-# protobuf — Protocol Buffers tokenizer grammar (proto3 + proto2)
+# protobuf — Protocol Buffers tokenizer grammar (proto2, proto3, editions)
 #
 # Rule scheme per ADR 0005. Mechanical C-family at the token
 # level: `//` and `/* */` comments, double-quoted strings,
@@ -13,16 +13,14 @@
 # fields, and the standard `import` / `option` / `package` /
 # `syntax` heads.
 #
-# Known gaps (not triggered by the stand-in):
-#   - Custom options bodies `option (foo) = { … };` parse
-#     mostly fine — `(`, `)`, `{`, `}` all in punctuation; the
-#     option body is just nested key/value pairs that tokenize
-#     as ident + `=` + value.
-#   - Floats (`1.5e3`) are one number since 2.7.0 (ADR 0026).
-#   - (Not a gap.) Reserved field tag ranges `reserved 100 to
-#     199;` / `reserved 5 to max;` — `reserved`, `to` and `max`
-#     are all in the keyword list, so these tokenize as keyword,
-#     number, keyword, then a number or `max` keyword.
+# An option's body (`option (o) = { name: "x" };`) is protobuf's text
+# format, read by the same rules; `/` is the slash of an `Any` type name
+# in one (`[type.googleapis.com/pkg.Message] { … }`).
+#
+# Known limit: every keyword is one wherever it stands, though protobuf
+# lets a field be called `option`, `max` or `inf`. So `edition`, the
+# first word of an editions file (`edition = "2023";`), is left an
+# identifier: in Google's own files it is always a field's name.
 
 [grammar]
 name = "protobuf"
@@ -40,6 +38,8 @@ number_0x      = true
 number_0b      = false
 number_0o      = false
 number_float   = true      # `1.5`, `1e5`, `2.5e-3` as one number (ADR 0026)
+number_lead_dot = true     # `[default = .5]`
+number_trail_dot = true    # `[default = 1.]`
 
 special_vars = false
 unicode_ident = true
@@ -47,13 +47,14 @@ char_literal  = false
 
 # Operators in longest-match order. Protobuf has very few:
 # `=` for field-tag assignment, `<` / `>` for map<K,V> /
-# message-set syntax, `[` / `]` for option attachments
-# (handled as punctuation), `.` for fully-qualified names
-# (`google.protobuf.Timestamp`).
+# message-set syntax, `/` in an `Any` type name. `[` / `]` for
+# option attachments and `.` for fully-qualified names
+# (`google.protobuf.Timestamp`) are punctuation.
 operators = [
     "=", "+", "-",
     "<", ">",
     "?",
+    "/",
 ]
 
 punctuation = [
@@ -113,7 +114,7 @@ words = [
     "sfixed32", "sfixed64",
     "bool", "string", "bytes",
     # Reserved literals
-    "true", "false",
+    "true", "false", "inf", "nan",
     # Misc
     "to", "max",
 ]

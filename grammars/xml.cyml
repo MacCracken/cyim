@@ -10,7 +10,9 @@
 # `match = "pair"` entry. DOCTYPE has no rule: `<!DOCTYPE …>`
 # tokenizes as `<` op + `!` op + idents / strings + `>` op —
 # coverage holds. Element tags, attributes, entity references,
-# and strings are all the same shape as html.cyml.
+# and strings are all the same shape as html.cyml: a quote opens a
+# string only after the bytes in its rule's `start_after`, and any
+# other quote is text (`It's`, `5" disk`), a punctuation token.
 #
 # Stand-in corpus per [ADR 0006](../docs/adr/0006-standin-corpus-policy.md):
 # vidya doesn't ship an XML reference sample yet. The local
@@ -25,6 +27,11 @@
 # re-pair if needed.
 #
 # Known gaps (not triggered by the stand-in):
+#   - A single quote opens a string only right after `=`: a DTD literal
+#     (`SYSTEM 'x.dtd'`, `#FIXED ''`) or `a = 'x'` in single quotes is
+#     punctuation and words. The double-quoted forms are strings.
+#   - Text that quotes a phrase after a blank (`say "hi"`) is read as a
+#     string; without a closing quote it runs to the next one.
 #   - DTDs (`<!ELEMENT …>`, `<!ATTLIST …>`). Rare in modern
 #     XML; would need a few more pair rules. Defer.
 #   - XML Schema / XSLT specific keywords. The grammar treats
@@ -76,6 +83,11 @@ operators = [
 punctuation = [
     "(", ")", "[", "]", "{", "}",
     ";", ",", ":", ".",
+    # A quote in character data (`It's`) is an ordinary character. Its
+    # partner would open a string after a byte of `start_after`, so the
+    # shortest such texts (`<literal>'='</literal>`, `>", "<`) are one
+    # token each. Not `": "`: in JSON text it stands between two strings.
+    "\" \"", "\", \"", "\"=\"", "\"", "'='", "'",
 ]
 
 
@@ -108,10 +120,14 @@ start = "<?"
 end = "?>"
 
 
+# Attribute values, and the literals of `<!DOCTYPE …>` / `<!ENTITY …>`,
+# which follow a blank. Not after a blank for the single quote: character
+# data has it there (`(TamilNet '99, …)`), attributes do not.
 [[rules]]
 kind = "string"
 match = "pair"
 start = "\""
+start_after = "= \t\r\n"
 end = "\""
 
 
@@ -119,4 +135,5 @@ end = "\""
 kind = "string"
 match = "pair"
 start = "'"
+start_after = "="
 end = "'"

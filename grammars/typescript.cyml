@@ -1,28 +1,36 @@
 # typescript — TypeScript tokenizer grammar
 #
-# Rule scheme per ADR 0005. TypeScript is JavaScript syntax plus a
-# type-annotation layer; at the token level they're near-identical
-# (see also grammars/javascript.cyml — same defaults but `shebang`,
-# smaller keyword list).
+# Rule scheme per ADR 0005. JavaScript plus a type layer: the same
+# defaults, operators and strings as javascript.cyml, and more keywords.
 #
 # Corpus: tests/corpus/typescript.ts (vidya-backed).
 #
-# Known gaps for future ADRs (not all triggered by the vidya sample):
-#   - Template literal interpolation `${expr}`. The whole `` `...` ``
-#     span is one `string` token; the interpolation payload is
-#     inside that span and not re-tokenized. Same approach as ADR
-#     0003 for shell `"$(...)"`.
-#   - Regex literals `/pat/flags`. Context-sensitive vs. division.
-#     The vidya sample has zero regex; not blocking.
-#   - JSX / TSX elements (`.tsx`). Not included in extension mapping;
-#     no bundled grammar covers them.
+# Contextual words are keywords when TypeScript source, declaration files
+# aside, uses them as one more often than as a name: `keyof`, `is`,
+# `asserts`, `satisfies`, `override`, `constructor`. `get`, `set`,
+# `module`, `out`, `accessor`, `infer` and `unique` (a variable, more than
+# `unique symbol`) are identifiers, and so are the built-in type names
+# (`string`, `number`, `any`). `infer` is the close call: code that uses
+# zod writes `z.infer<typeof T>` far more often than `T extends infer U`,
+# other code and declaration files mostly the latter.
+#
+# Known limits:
+#   - A regex literal (`/pat/flags`) is not a token: telling it from a
+#     division needs the token before it. Its characters read as code, so
+#     a quote or a backtick inside one opens a string, and an unescaped
+#     `//` or `/*` a comment, that can run to the end of the file.
+#   - Template literals (`` `a ${b}` ``) are one string; the `${…}` in it
+#     is not re-tokenized (ADR 0003). A template nested in the `${…}`
+#     ends the outer string at its first backtick: its text reads as
+#     code, and a quote in it opens a string that can run on.
+#   - `.tsx` is not routed; JSX is read as plain TypeScript.
 
 [grammar]
 name = "typescript"
-extensions = [".ts"]
+extensions = [".ts", ".mts", ".cts"]
 
 [defaults]
-shebang = false
+shebang = true     # `#!/usr/bin/env -S deno run …`
 whitespace = true
 
 # `$` is a valid identifier character (jQuery-style `$` binding,
@@ -38,9 +46,9 @@ number_0x      = true
 number_0b      = true
 number_0o      = true
 number_float   = true      # `1.5`, `1e5`, `2.5e-3` as one number (ADR 0026)
-number_lead_dot = true    # `.5` (ADR 0026, 2.9.7)
-number_trail_dot = true   # `1.`, `1.e5`; `1..2` and `1.max` stay split (2.9.7)
-# Type suffixes join the literal: BigInt `10n` (2.9.7).
+number_lead_dot = true    # `.5` (ADR 0026)
+number_trail_dot = true   # `1.`, `1.e5`; `1..2` and `1.max` stay split
+# Type suffixes join the literal: BigInt `10n`.
 number_suffixes = ["n"]
 number_separator = "_"    # `1_000` (ADR 0026)
 
@@ -50,7 +58,7 @@ special_vars = false
 # functions), `??` (nullish coalesce), `?.` (optional chain),
 # `...` (spread/rest), `**` (exponent), plus the standard JS set.
 operators = [
-    "===", "!==", "...", "**=",
+    ">>>=", "===", "!==", "...", "**=",
     "&&=", "||=", "??=",
     "**", "??", "?.",
     "<<=", ">>=", ">>>",
@@ -61,9 +69,8 @@ operators = [
     "+=", "-=", "*=", "/=", "%=",
     "&=", "|=", "^=",
     "=>",
-    # `\/` — a regex's escaped slash (the regex literal itself is not a
-    # token, ADR 0003): through 2.9.11 `/^\/*|\/*$/` opened a `/*` comment
-    # at its `/*` and `\//` a line comment (2.9.12 audit, reviewer A).
+    # `\/` — a regex's escaped slash, one token so that the `\/*` in
+    # `/^\/*$/` does not open a block comment, nor `\//` a line comment.
     "\\/",
     "=", "+", "-", "*", "/", "%",
     "!", "~", "&", "|", "^",
@@ -89,7 +96,7 @@ match = "line"
 start = "//"
 
 
-# Block comments `/* … */`, JSDoc's `/** … */` among them (2.9.3).
+# Block comments `/* … */`, JSDoc's `/** … */` among them.
 # ECMAScript's do not nest, so the pair rule's close at the first `*/`
 # is the spec's.
 [[rules]]
@@ -137,15 +144,18 @@ words = [
     "if", "else", "while", "for", "do",
     "switch", "case", "default", "break", "continue",
     "return", "throw", "try", "catch", "finally",
+    "with", "debugger",
     # OO / inheritance
-    "extends", "implements",
+    "extends", "implements", "constructor",
     "new", "this", "super",
     # Modifiers
     "public", "private", "protected",
-    "static", "readonly", "abstract", "declare",
+    "static", "readonly", "abstract", "declare", "override",
     "async", "await", "yield",
     # Operator-keywords
     "typeof", "instanceof", "in", "of", "void", "delete",
+    # Type operators and predicates
+    "keyof", "is", "asserts", "satisfies",
     # Literals
     "true", "false", "null", "undefined",
 ]

@@ -1,51 +1,27 @@
 # openqasm — OpenQASM tokenizer grammar (2.0 + 3.x)
 #
-# Rule scheme per ADR 0005. Mechanical C-family at the token level:
-# `//` and `/* */` comments, double-quoted strings, decimal and
-# radix-prefixed numbers, semicolon statement terminators, and a
-# keyword set spanning both language versions.
+# Rule scheme per ADR 0005. C-family at the token level.
 #
-# Corpus per [ADR 0001](../docs/adr/0001-corpus-sync-policy.md) —
-# **not** a stand-in. vidya ships
-# `content/lexing_and_parsing/openqasm.qasm` and renders its samples
-# *through vyakarana*, so `tests/corpus/openqasm.qasm` is a synced
-# snapshot of that file. It was the one vidya sample vyakarana could
-# not tokenize (`vyk` exited 4, "no grammar matched") — the gap the
-# 2.3.4 audit surfaced and 2.3.5 closes.
+# Corpus per [ADR 0001](../docs/adr/0001-corpus-sync-policy.md):
+# tests/corpus/openqasm.qasm is a synced snapshot of vidya's sample, which
+# is OpenQASM 2.0. The operators and the keywords cover both versions; 3.x
+# is checked against the reference lexer (qasm3Lexer.g4) and the example
+# programs of github.com/openqasm/openqasm.
 #
-# Version span. The sample is OpenQASM 2.0 (`OPENQASM 2.0;`,
-# `qreg`/`creg`, `gate`, `measure ->`), but the keyword list also
-# carries 3.x: the typed-declaration heads (`qubit`, `bit`, `int`,
-# `angle`, `complex`, `duration`), the classical control flow
-# (`for`/`in`/`while`/`else`/`break`/`continue`/`return`), the
-# subroutine heads (`def`, `defcal`, `extern`, `cal`), and the gate
-# modifiers (`ctrl`, `negctrl`, `inv`, `pow`). Covering both costs
-# nothing at the token level and means a 3.x file does not come back
-# as a wall of idents.
+# Standard-library gate names (`h`, `cx`, `rz`, …) are identifiers: they
+# come from `qelib1.inc` and a program may define them with `gate` (ADR
+# 0004's rule: a keyword is a reserved word). `pi` is a keyword, a
+# built-in constant in both versions.
 #
-# Standard-library gate names (`h`, `cx`, `x`, `rz`, `ccx`, …) are
-# deliberately **`ident`, not `keyword`** — they come from
-# `qelib1.inc`, are user-redefinable via `gate`, and are not reserved
-# words. Same call as [ADR 0004](../docs/adr/0004-shell-builtins-as-ident.md)
-# for shell built-ins: `keyword` means *reserved*.
+# `$` is in `ident_start`: a hardware qubit (`$0`) is one identifier. `#`
+# leads `#dim` and `#pragma`, `@` an annotation: an operator and a word.
 #
-# `pi` is a keyword: it is a built-in constant in both versions and
-# cannot be redefined.
-#
-# Known gaps:
-#   - Floats (`OPENQASM 2.0;`, `0.5*pi`, `1e-3`) are one number
-#     since 2.7.0 (`number_float`, ADR 0026); `.` stays in the
-#     punctuation list for `.5`-style input, which still splits.
-#   - Timing literals (`100ns`, `2us`, `1dt` — OpenQASM 3 durations).
-#     The number scanner stops at the unit, yielding `number` +
-#     `ident`. Unlike java.cyml's suffixes, which join since 2.9.7,
-#     units are not declared here; coverage and the zero-error bar
-#     both hold.
-#   - Bit-string literals (`"1011"` with a width, 3.x). Tokenize as
-#     ordinary strings, which is the right span either way.
-#   - `pragma` / `defcalgrammar` free-text bodies run to end of line
-#     and tokenize as ordinary idents rather than one opaque span.
-#     A `line` rule could claim them if a corpus needs it.
+# Known limits:
+#   - Floats with a bare dot split: `.5`, `2.`.
+#   - A timing literal (`100ns`, `1dt`) is a number and an identifier, an
+#     imaginary one (`2im`) a number and the keyword `im`.
+#   - The text of a `pragma`, an annotation or a `cal` block is read as
+#     OpenQASM, not as one opaque span: an apostrophe in it opens a string.
 
 [grammar]
 name = "openqasm"
@@ -55,7 +31,7 @@ extensions = [".qasm"]
 shebang = false
 whitespace = true
 
-ident_start = "A-Za-z_"
+ident_start = "A-Za-z_$"
 ident_cont  = "A-Za-z0-9_"
 
 number_decimal = true
@@ -63,13 +39,12 @@ number_0x      = true
 number_0b      = true
 number_0o      = true
 number_float   = true      # `1.5`, `1e5`, `2.5e-3` as one number (ADR 0026)
+number_separator = "_"    # `1_000` (ADR 0026)
 
 special_vars = false
 # OpenQASM identifiers are ASCII per spec, but non-ASCII shows up in
-# comment prose (the synced sample has an em dash and box-drawing
-# rules). The comment rules claim those bytes first; this is the
-# belt-and-braces half of the 2.3.2 `unicode_ident` sweep so a stray
-# UTF-8 byte outside a comment can never become TK_ERROR.
+# comment prose. The comment rules claim those bytes first; this keeps a
+# stray UTF-8 byte outside a comment from becoming TK_ERROR.
 unicode_ident = true
 char_literal  = false
 
@@ -77,11 +52,12 @@ char_literal  = false
 # assignments before their bare operators, `==`/`!=`/`<=`/`>=`
 # before `=`/`!`/`<`/`>`, and `<<`/`>>` before `<`/`>`.
 operators = [
+    "**=", "<<=", ">>=", "**",
     "->", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>",
-    "+=", "-=", "*=", "/=", "^=", "&=", "|=", "%=",
+    "+=", "-=", "*=", "/=", "^=", "&=", "|=", "%=", "~=",
     "++", "--",
     "=", "+", "-", "*", "/", "%", "^", "!", "~", "&", "|",
-    "<", ">", "@",
+    "<", ">", "@", "#",
 ]
 
 punctuation = [
@@ -134,16 +110,16 @@ words = [
     "qubit", "bit", "int", "uint", "float", "angle", "bool",
     "complex", "duration", "stretch", "array", "const", "let",
     "input", "output", "readonly", "mutable", "sizeof",
-    "durationof",
+    "durationof", "void",
     # ── Subroutines / calibration (3.x) ──
     "def", "defcal", "defcalgrammar", "extern", "cal", "pragma",
     # ── Statements, both versions ──
     "measure", "reset", "barrier", "delay", "box", "end",
     # ── Control flow (3.x) ──
     "if", "else", "for", "in", "while", "break", "continue",
-    "return", "switch", "case", "default",
+    "return", "switch", "case", "default", "nop",
     # ── Gate modifiers (3.x) ──
-    "ctrl", "negctrl", "inv", "pow",
+    "ctrl", "negctrl", "inv", "pow", "gphase",
     # ── Built-in constants / literals ──
     "pi", "tau", "euler", "true", "false", "im",
 ]

@@ -167,7 +167,7 @@ v0.5.0 onward.
 - **Auto-commands** (`autocmd FileType …`). Vim's cross-cutting
   trigger system is the layer where Vimscript becomes load-bearing;
   cyim refuses by design.
-- **Shell-out** (`:!cmd`, `system()`). Use Ctrl-z + your shell + `fg`.
+- **Shell-out** (`:!cmd`, `system()`). Use a second terminal.
 - **Embedded scripting** (Vimscript / Lua / Python). The load-bearing
   refusal: every layer of the editor's behaviour is in compiled
   Cyrius; configuration is data only.

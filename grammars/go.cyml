@@ -1,25 +1,16 @@
 # go — Go tokenizer grammar
 #
-# Rule scheme per ADR 0005. Close in shape to rust.cyml — the same
-# data-driven scanner with a Go-specific `[defaults]` and rule list.
+# Rule scheme per ADR 0005. Close in shape to rust.cyml, with Go's
+# operators (`:=`, `<-`, `&^`, `...`) and its 25 reserved words.
 #
-# Scope: covers what vidya's content/lexing_and_parsing/go.go
-# exercises (line comments, double-quoted strings, the standard
-# operator set including `:=`, `<-`, `...`, plus the 25 reserved
-# words).
+# Corpus: tests/corpus/go.go (vidya-backed).
 #
-# Block comments `/* … */` are recognised via a `match = "pair"`
-# rule below. Go's block comments are non-nestable (Go spec §3.4),
-# so the same simple greedy match used in C works.
+# Predeclared identifiers (`true`, `false`, `nil`, `iota`, `len`, `make`,
+# …) are identifiers, not keywords: Go lets a program redefine them (ADR
+# 0004's rule for shell builtins).
 #
-# Known gaps for future ADRs (not triggered by the vidya sample):
-#   - `1_000_000` and floats are one number since 2.7.0 (ADR 0026);
-#     `.5`, `1.` and imaginary `2i` since 2.9.7.
-#   - Predeclared identifiers (`true`, `false`, `nil`, `iota`,
-#     `len`, `cap`, `make`, `new`, `append`, `panic`, …) tokenize
-#     as `ident`, not `keyword`. Same call as ADR 0004 for shell
-#     built-ins: keyword means *reserved*, and these are
-#     shadowable in Go (you can write `len := 5`).
+# Known limits:
+#   - Hexadecimal floats split at the `p`: `0x1p-3`.
 
 [grammar]
 name = "go"
@@ -37,9 +28,9 @@ number_0x      = true
 number_0b      = true
 number_0o      = true
 number_float   = true      # `1.5`, `1e5`, `2.5e-3` as one number (ADR 0026)
-number_lead_dot = true    # `.5` (ADR 0026, 2.9.7)
-number_trail_dot = true   # `1.`, `1.e5`; `1..2` and `1.max` stay split (2.9.7)
-# Type suffixes join the literal: imaginary `2i` (2.9.7).
+number_lead_dot = true    # `.5` (ADR 0026)
+number_trail_dot = true   # `1.`, `1.e5`; `1..2` and `1.max` stay split
+# Type suffixes join the literal: imaginary `2i`.
 number_suffixes = ["i"]
 number_separator = "_"    # `1_000` (ADR 0026)
 

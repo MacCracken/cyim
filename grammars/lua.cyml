@@ -1,34 +1,19 @@
-# lua — Lua tokenizer grammar
+# lua — Lua tokenizer grammar (5.1 to 5.5, LuaJIT)
 #
-# Rule scheme per ADR 0005. Lua is the smallest grammar in this
-# batch — a handful of operators (`..`, `~=`, `//`, `<=`, `>=`,
-# `==`, `<<`, `>>`), about 22 reserved words, line comments via
-# `--`, and long-bracket forms `[[…]]` (string) / `--[[…]]`
-# (comment).
+# Rule scheme per ADR 0005. Stand-in corpus (ADR 0006):
+# tests/corpus/concept.lua — vidya ships no Lua sample.
 #
-# Stand-in corpus per [ADR 0006](../docs/adr/0006-standin-corpus-policy.md):
-# vidya doesn't ship a Lua reference sample yet. The local
-# `tests/corpus/concept.lua` mirrors the lexer+parser theme used
-# elsewhere, exercising metatables, `local function`, `--[[ … ]]`
-# block comments, table constructors, and the Lua keyword set.
-# Replace with a vidya snapshot when one ships.
+#   - Long brackets: `[[…]]` is a string and `--[[…]]` a comment (pair
+#     rules, ahead of the `--` one: architecture note 003); the levelled
+#     `[==[…]==]` and `--[==[…]==]` are inline heredoc rules, whose closer
+#     repeats the opener's `=` run (ADR 0030).
+#   - A `--` comment's token includes its line break.
+#   - `global` is a keyword: Lua 5.5 reserves it. It is a name before that,
+#     and stock 5.5 still accepts it as one (LUA_COMPAT_GLOBAL).
 #
-# Long-bracket forms:
-#   - `[[ … ]]` long string (no escapes, embedded newlines OK)
-#     → matched by a `match = "pair"` rule below.
-#   - `--[[ … ]]` long comment → matched by another pair rule
-#     below, ordered ahead of the `--` line-comment rule so the
-#     longer prefix wins (per [architecture note 003](../docs/architecture/003-pair-rule-ordering.md)).
-#
-# Long brackets of level one or more, `[==[ … ]==]` / `--[==[ … ]==]`,
-# are inline heredoc rules (ADR 0030, 2.9.5): the closer repeats the
-# opener's `=` run. Through 2.9.4 they were a documented gap.
-#
-# Explicitly NOT gaps (these were filed under "Known gaps" through
-# 2.3.4, which read as pending work when both already ship):
-#   - Lua 5.3+ integer division `//` — in the operator list below.
-#   - Lua 5.3+ bitwise operators (`&`, `|`, `~`, `<<`, `>>`) — in
-#     the operator list below.
+# Known limits:
+#   - Hexadecimal floats (`0x1p4`, `0xA.8`) and LuaJIT's `1LL`, `2i` and
+#     `0b101` split into a number and what follows.
 
 [grammar]
 name = "lua"
@@ -47,26 +32,30 @@ number_0x      = true
 number_0b      = false
 number_0o      = false
 number_float   = true      # `1.5`, `1e5`, `2.5e-3` as one number (ADR 0026)
-number_lead_dot = true    # `.5` (ADR 0026, 2.9.7)
-number_trail_dot = true   # `1.`, `1.e5`; `1..2` and `1.max` stay split (2.9.7)
+number_lead_dot = true    # `.5`
+number_trail_dot = true   # `1.`, `1.e5`; `1..2` and `1.max` stay split
 
 special_vars = false
 unicode_ident = true
 char_literal  = true
 
-# Operators in longest-match order. Lua-specific: `..` (string
-# concat), `~=` (not equal), `//` (floor / integer division,
-# Lua 5.3+), `<<` / `>>` (bit shifts), `~` as both bit-not
-# (unary) and bit-xor (binary), `=` is assignment, `==` is
-# equality.
+# Operators in longest-match order.
 operators = [
+    "...",
+    # LuaJIT 2.1's own: compound assignment and C's spellings. None of
+    # them is valid in stock Lua.
+    "<<=", ">>=", "..=",
+    "+=", "-=", "*=", "/=", "%=", "&=", "|=",
+    "!=", "&&", "||", "??",
     "<<", ">>",
     "==", "~=", "<=", ">=",
-    "..", "//",
+    "..", "//", "::",
     "=", "+", "-", "*", "/", "%", "^",
     "&", "|", "~",
     "#",
     "<", ">",
+    # LuaJIT: `!x`, `a ? b : c`.
+    "!", "?",
 ]
 
 punctuation = [
@@ -78,7 +67,7 @@ punctuation = [
 # ── Rules ──────────────────────────────────────────────────────────
 
 # Long brackets of level one or more — `[=[…]=]`, `[==[…]==]` and the
-# comments `--[=[…]=]` — end at `]`, as many `=`, `]` (ADR 0030, 2.9.5).
+# comments `--[=[…]=]` — end at `]`, as many `=`, `]` (ADR 0030).
 # Level 0, `[[…]]` / `--[[…]]`, is the pair rules below.
 [[rules]]
 kind = "comment"
@@ -156,7 +145,7 @@ kind = "keyword"
 match = "words"
 words = [
     # Definition / scope
-    "function", "local", "return", "end",
+    "function", "local", "global", "return", "end",
     # Control flow
     "if", "then", "else", "elseif", "while", "do",
     "for", "in", "repeat", "until", "break", "goto",

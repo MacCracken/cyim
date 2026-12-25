@@ -87,8 +87,9 @@ operators = [
     "=",
     # `\` escapes a character in an identifier or selector —
     # `.w-1\/2`, `.md\:flex` (utility-CSS generators emit these
-    # constantly).
-    "\\",
+    # constantly). `\'` and `\"` are one token, so an escaped quote
+    # (`.content-\[\'x\'\]`) does not open a string.
+    "\\'", "\\\"", "\\",
 ]
 
 punctuation = [

@@ -1,46 +1,32 @@
 # elixir — Elixir tokenizer grammar
 #
-# Rule scheme per ADR 0005. Elixir's token surface differs from
-# the C-family: `do … end` keyword bookends instead of `{ }`,
-# atoms `:foo`, sigils `~r/.../` for regex, the pipe operator
-# `|>`, and module attributes `@moduledoc` / `@doc`. No char
-# literals — Elixir uses `?a` for character codes (tokenizes as
-# `?` operator + ident; cosmetic).
+# Rule scheme per ADR 0005. Stand-in corpus (ADR 0006):
+# tests/corpus/concept.ex — vidya ships no Elixir sample.
 #
-# Stand-in corpus per [ADR 0006](../docs/adr/0006-standin-corpus-policy.md):
-# vidya doesn't ship an Elixir reference sample yet. The local
-# `tests/corpus/concept.ex` mirrors the lexer+parser theme used
-# elsewhere, exercising `defmodule`, `@moduledoc` heredocs,
-# pattern-matching function clauses with `when` guards, the
-# pipe `|>`, and the Elixir keyword set. Replace with a vidya
-# snapshot when one ships.
+#   - `@` starts an identifier: `@moduledoc` and `@doc` are one each. An
+#     atom `:foo` is `:` + ident; `empty?` is ident + `?`.
+#   - Strings: `"…"`, the charlist `'…'` and the heredocs `"""…"""` and
+#     `'''…'''`, all with backslash escapes; `#{…}` stays inside its
+#     string (ADR 0003).
+#   - Character codes of a quote or `#` (`?"`, `?\"`, `?#`) are one
+#     operator, so they open nothing; any other (`?a`) is `?` + ident.
 #
-# `@` in ident_start so `@moduledoc`, `@doc`, `@kinds`, etc.
-# tokenize as a single ident — same call as Java/Kotlin
-# annotations and Zig's `@`-builtins.
-#
-# Known gaps (not triggered by the stand-in):
-#   - Sigils `~r/.../`, `~w()`, `~s"…"`. The `~` is currently
-#     in operators; sigil bodies tokenize as op + ident +
-#     pair-string + ident-flags. Cosmetic; coverage holds.
-#   (Heredoc strings `"""…"""` are NOT a gap — the pair rule sits
-#   ahead of `"…"` below, same shape as TOML
-#   [ADR 0008](../docs/adr/0008-toml-triple-quoted-strings.md).
-#   It was filed under "Known gaps" through 2.3.4 with "Added
-#   below" tacked on, which read as pending work.)
-#   - String interpolation `#{expr}` stays inside the string-
-#     pair span per [ADR 0003](../docs/adr/0003-string-expansion-not-retokenized.md).
-#   - Atoms `:foo` tokenize as `:` punctuation + `foo` ident.
-#     Cosmetic; theme can post-process.
-#   - `1_000_000` and floats are one number since 2.7.0 (ADR 0026);
-#     `1..10` stays a range.
+# Known limits:
+#   - Sigils are not tokens: `~r/…/` is `~` `r` `/` and its body as code,
+#     so an unpaired quote in the body (`~r/"/`, `~s(it's)`) opens a
+#     string over the code after it, and a `#` a comment. A quoted word
+#     after a `?` (`~r/x?"y"/`) counts as unpaired: see `?"` above.
+#   - A quote inside `#{…}` ends a string of the same quote early. After a
+#     `?` it is taken for a character code instead (`"#{f("ok?")}"`), and
+#     the string's own closing quote opens one over the code after it.
 
 [grammar]
 name = "elixir"
 extensions = [".ex", ".exs"]
+shebangs = ["elixir"]
 
 [defaults]
-shebang = false
+shebang = true
 whitespace = true
 
 # `@` for module attributes.
@@ -58,43 +44,32 @@ special_vars = false
 unicode_ident = true
 char_literal  = false
 
-# Operators in longest-match order. Elixir-specific: `|>` (pipe),
-# `<-` (generator / receive), `->` (anonymous fn / case clause),
-# `=>` (map key/value), `::` (type spec), `<>` (string concat),
-# `++` / `--` (list concat / subtract), `..` (range), `|` (cons /
-# alternative), `&&` / `||` / `!` (short-circuit), `&&&` / `|||`
-# (bitwise), `===` / `!==` (strict equality), `=~` (regex
-# match), plus the standard set. `~` for sigils.
+# Operators in longest-match order. `~` leads a sigil, `%` a map or
+# struct literal, `&1` a capture; `\\` gives a default argument.
 operators = [
-    "<<<", ">>>",
+    # Character codes that would open a string or a comment.
+    "?\\\"", "?\\'", "?\"", "?'", "?#",
+    "\\\\", "\\",
+    "<<<", ">>>", "<<~", "~>>", "<~>", "<|>",
     "===", "!==",
     "<<=", ">>=",
-    "&&&", "|||",
+    "&&&", "|||", "^^^", "~~~", "+++", "---",
     "<<", ">>",
     "&&", "||",
     "==", "!=", "<=", ">=",
     "->", "<-", "=>", "::", "<>",
-    "++", "--", "..",
-    "=~",
+    "++", "--", "...", "..", "//", "**",
+    "=~", "~>", "<~",
     "|>",
     "+=", "-=", "*=", "/=",
-    # `%` is Elixir's map / struct literal prefix (`%{key: v}`,
-    # `%Token{kind: …}`). It is NOT a modulo operator — Elixir
-    # uses `rem/2` and `Integer.mod/2`. Listed here so the byte
-    # is classified as an operator rather than falling to the
-    # error fallback.
     "=", "+", "-", "*", "/", "%",
     "!", "~", "&", "|", "^",
     "<", ">",
-    # `@` never fires: it is in `ident_start` (module attributes),
-    # and the ident step (6) runs before operators (8), so a bare
-    # `@` is a 1-byte ident. Unreachable but harmless.
-    "?", "@",
+    "?",
+    # Only in a sigil's body (`~r/^a$/`) or a character code (`?$`).
+    "$", "`",
 ]
 
-# Punctuation. `|` shows up in pattern matching (`[h | t]`,
-# `case … |`) — but it's an operator above for `||` precedence.
-# Single `|` falls out naturally.
 punctuation = [
     "(", ")", "{", "}", "[", "]",
     ";", ",", ":", ".",
@@ -133,12 +108,12 @@ match = "words"
 words = [
     # Module / definition heads
     "defmodule", "defprotocol", "defimpl", "defstruct",
-    "defexception", "defguard", "defmacro", "defmacrop",
-    "def", "defp",
+    "defexception", "defguard", "defguardp", "defmacro", "defmacrop",
+    "def", "defp", "defdelegate", "defoverridable",
     "alias", "import", "use", "require",
     # Block heads
-    "do", "end", "fn", "after", "rescue",
-    "catch", "else", "raise", "throw",
+    "do", "end", "fn", "after", "rescue", "try",
+    "catch", "else", "raise", "reraise", "throw",
     # Control flow / pattern
     "if", "unless", "case", "cond", "when",
     "with", "for", "receive",
@@ -158,9 +133,7 @@ end = "'''"
 escape = "\\"
 
 
-# Charlist `'hello'`. Soft-deprecated in favour of `~c` sigils in
-# Elixir 1.18, but single-quoted charlists remain valid and are
-# everywhere in pre-1.18 code.
+# Charlist `'hello'` (deprecated in favour of `~c"hello"`, still valid).
 [[rules]]
 kind = "string"
 match = "pair"

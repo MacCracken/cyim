@@ -1,34 +1,24 @@
 # java — Java tokenizer grammar
 #
-# Rule scheme per ADR 0005. C-family at the token level — close in
-# shape to typescript.cyml + cpp.cyml.
+# Rule scheme per ADR 0005. C-family at the token level — close in shape
+# to typescript.cyml + cpp.cyml.
 #
 # Stand-in corpus per [ADR 0006](../docs/adr/0006-standin-corpus-policy.md):
-# vidya doesn't ship a Java reference sample yet. The local
-# `tests/corpus/concept.java` mirrors the lexer+parser theme used
-# by every vidya `lexing_and_parsing/` sample, exercising
-# annotations (`@Override`), generics (`List<String>`), `sealed
-# interface` / `record` / `switch` expressions, char literals
-# (`'+'`, `'\0'`, `'\n'`), block comments, and the Java keyword
-# set. Replace the stand-in with a vidya snapshot when one ships.
+# tests/corpus/concept.java — vidya ships no Java sample.
 #
-# Annotations: `@` is in `ident_start` so `@Override`,
-# `@Deprecated`, `@SuppressWarnings`, etc. tokenize as a single
-# ident — same pragmatic move as Zig's `@`-builtins (1.2.0) and
-# Rust's `$`-macros ([ADR 0007](../docs/adr/0007-rust-dollar-in-ident-start.md)).
+# `@` and `$` are in `ident_start`: `@Override` is one identifier (the
+# same move as Zig's `@`-builtins), and Java names may hold `$`.
 #
-# Identifier dollar: `$` is also in `ident_start` since Java
-# permits `$` in identifiers (compiler-generated names use it for
-# inner classes, lambdas, etc.).
+# Text blocks (`"""…"""`) are one string; a lone quote inside one is text.
 #
-# Known gaps (not triggered by the stand-in):
-#   - Text blocks (`"""…"""`, since Java 13). Not in the
-#     stand-in. If a future corpus uses them, add a pair rule
-#     ordered before the regular `"…"` rule (same shape as
-#     [ADR 0008](../docs/adr/0008-toml-triple-quoted-strings.md)
-#     for TOML).
-#   - (Not a gap since 2.9.7: suffixes `42L`, `3.14f`, and `.5` / `1.`
-#     are one number — ADR 0026. Floats and `1_000_000` since 2.7.0.)
+# `when` is an identifier: in real Java it is Mockito's method, not the
+# guard of a `case`. `record`, `sealed`, `permits`, `var` and `yield` are
+# contextual too, and keywords wherever they stand.
+#
+# Known limits:
+#   - `non-sealed` is `non`, `-` and the keyword `sealed`: a keyword is a
+#     whole identifier.
+#   - Hexadecimal floats split at the `p`: `0x1p-3`.
 
 [grammar]
 name = "java"
@@ -47,9 +37,9 @@ number_0x      = true
 number_0b      = true
 number_0o      = false
 number_float   = true      # `1.5`, `1e5`, `2.5e-3` as one number (ADR 0026)
-number_lead_dot = true    # `.5` (ADR 0026, 2.9.7)
-number_trail_dot = true   # `1.`, `1.e5`; `1..2` and `1.max` stay split (2.9.7)
-# Type suffixes join the literal: `10L`, `1.5f`, `2d` (2.9.7).
+number_lead_dot = true    # `.5` (ADR 0026)
+number_trail_dot = true   # `1.`, `1.e5`; `1..2` and `1.max` stay split
+# Type suffixes join the literal: `10L`, `1.5f`, `2d`.
 number_suffixes = ["l", "L", "f", "F", "d", "D"]
 number_separator = "_"    # `1_000` (ADR 0026)
 
@@ -67,7 +57,7 @@ operators = [
     "<<", ">>",
     "&&", "||",
     "==", "!=", "<=", ">=",
-    "->", "::",
+    "...", "->", "::",
     "+=", "-=", "*=", "/=", "%=",
     "&=", "|=", "^=",
     "++", "--",
@@ -78,7 +68,7 @@ operators = [
     # `'` / `\` fallbacks for a `'` that doesn't close a char
     # literal, and for Java's `\uXXXX` source escapes, which are
     # legal anywhere in a compilation unit. (`'\u0041'` itself is
-    # one char-literal token since 2.5.2 — ADR 0010.)
+    # one char-literal token — ADR 0010.)
     "'", "\\",
 ]
 
@@ -107,6 +97,15 @@ start = "/*"
 end = "*/"
 
 
+# Text blocks. Before the `"` rule, so the longer opener wins (ADR 0008).
+[[rules]]
+kind = "string"
+match = "pair"
+start = "\"\"\""
+end = "\"\"\""
+escape = "\\"
+
+
 [[rules]]
 kind = "string"
 match = "pair"
@@ -123,7 +122,7 @@ words = [
     "package", "import",
     # Type declarations
     "class", "interface", "enum", "record", "sealed",
-    "permits", "extends", "implements", "non-sealed",
+    "permits", "extends", "implements",
     # Modifiers
     "public", "protected", "private", "static", "final",
     "abstract", "synchronized", "native", "strictfp",

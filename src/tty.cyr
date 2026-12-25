@@ -8,12 +8,12 @@
 # now (resolved by `[deps.darshana]` at build time, included before
 # this file in `src/main.cyr`).
 #
-# What stays here: `tty_probe()` — a cyim-specific raw-mode round-
-# trip that prints a banner, waits 50 ms via nanosleep, and restores
-# cooked mode. Wired to `cyim --probe` so a developer can confirm
-# the TTY module works end-to-end on the host. The probe message
-# strings name "cyim" explicitly, so it isn't a fit for darshana
-# (which is host-agnostic).
+# What stays here: the terminal's size, what a signal that ends cyim does to
+# the terminal, and `tty_probe()` — a cyim-specific raw-mode round-trip that
+# prints a banner, waits 50 ms via nanosleep, and restores cooked mode. Wired
+# to `cyim --probe` so a developer can confirm the TTY module works end-to-end
+# on the host. The probe message strings name "cyim" explicitly, so it isn't a
+# fit for darshana (which is host-agnostic).
 
 # ── Terminal geometry (v1.10.0) ──────────────────────────
 #
@@ -74,13 +74,162 @@ fn _query_winsize_fd(fd, out_rows, out_cols) {
     return 1;
 }
 
+# 1 while cyim is on the alternate screen: src/main.cyr sets it, and the signal
+# handler below reads it.
+var _exit_alt = 0;
+
 #ifdef CYRIUS_TARGET_LINUX
+
+# ── Signals that end cyim (1.14.0, BUG-010) ──────────────
+#
+# SIGHUP, SIGINT and SIGTERM end a process on the spot by default. Through
+# 1.13.2 one sent from outside (a closing terminal, `kill`) did that to cyim,
+# and the terminal stayed raw, on the alternate screen. A handler now gives the
+# terminal back first and then lets the same signal end cyim, so the parent
+# still sees that signal.
+#
+# A handler, and not a signalfd that the main loop watches, because cyim is not
+# always in that loop: it can sit in a write to a language server that does not
+# read, or to a terminal that nobody reads, or be stopped because it is in the
+# background. A signal held back for the loop would then do nothing at all.
+#
+# It never returns. So it cannot disturb what it interrupted, and x86_64's
+# return trampoline, the trap that darshana's ADR 0002 warns of, is not needed.
+# It only makes system calls and allocates nothing.
+#
+# Ctrl-C at the keyboard is not one of these: raw mode makes it a key.
+
+# How long the terminal may take for the next byte before the handler gives up.
+var EXIT_WRITE_MS = 500;
+
+# Write `len` bytes to the terminal, but do not wait for one that nobody reads.
+# One byte at a time, because only one is sure to fit when poll(2) says "room".
+fn _exit_write(ptr, len) {
+    var i = 0;
+    while (i < len) {
+        if (fd_wait_ready(1, 1, EXIT_WRITE_MS) != 1) { return 0; }
+        sys_write(1, ptr + i, 1);
+        i = i + 1;
+    }
+    return 0;
+}
+
+# 1 when `st`, the `n` bytes of a /proc/<pid>/stat line, shows another process
+# group in front of the terminal than the process's own; 0 when it is the same
+# one or the line does not say. Field 2 is the command's name, which may hold a
+# space or a ')', so the count starts at the last ')'. Field 5 is the process's
+# group, field 8 the one in front.
+fn _stat_in_back(st, n) {
+    var i = n - 1;
+    while (i >= 0 && load8(st + i) != 41) { i = i - 1; }
+    if (i < 0) { return 0; }
+    var field = 2;
+    var own = 0;
+    var front = 0;
+    while (i < n) {
+        var c = load8(st + i);
+        if (c == 32) { field = field + 1; }
+        if (c >= 48 && c <= 57) {
+            if (field == 5) { own = own * 10 + c - 48; }
+            if (field == 8) { front = front * 10 + c - 48; }
+        }
+        i = i + 1;
+    }
+    if (own == 0 || front == 0) { return 0; }
+    if (own == front) { return 0; }
+    return 1;
+}
+
+# 1 when cyim is in the background of the terminal on fd 0. The terminal's mode
+# and screen are then the shell's, or those of whatever runs in front, and not
+# cyim's to change. (The stdlib has no getpgrp, and its number cannot be spelled
+# on aarch64, so /proc answers.)
+fn _tty_in_back() {
+    var front[8];
+    # TIOCGPGRP. It fails when fd 0 is not the terminal that controls cyim's
+    # session, and then there is no background to be in.
+    if (sys_ioctl(0, 0x540F, &front) < 0) { return 0; }
+    var fd = sys_open("/proc/self/stat", O_RDONLY, 0);
+    if (fd < 0) { return 0; }
+    var st[512];
+    var n = sys_read(fd, &st, 512);
+    sys_close(fd);
+    return _stat_in_back(&st, n);
+}
+
+# rt_sigaction(2). `act` or `old` may be 0.
+fn _exit_sigaction(sig, act, old) {
+    #ifdef CYRIUS_ARCH_AARCH64
+    return syscall(134, sig, act, old, 8);
+    #endif
+    #ifndef CYRIUS_ARCH_AARCH64
+    return syscall(13, sig, act, old, 8);
+    #endif
+}
+
+# The handler: the teardown of run_editor (src/main.cyr), as far as it concerns
+# the terminal, and then the end. All of TTY_SIGMASK_EXIT is blocked while it
+# runs (see _exit_catch). So the signal is sent again with its default action
+# and let through as the last step, and it alone: another one that has come
+# meanwhile would start the teardown a second time.
+fn _exit_on_signal(sig) {
+    if (_tty_in_back() == 0) {
+        tty_cooked();
+        if (_exit_alt == 1) { _exit_write("\x1b[?1049l\x1b[0m", 12); }
+    }
+    var act[32];
+    store64(&act, 0);       # SIG_DFL
+    store64(&act + 8, 0);
+    store64(&act + 16, 0);
+    store64(&act + 24, 0);
+    _exit_sigaction(sig, &act, 0);
+    sys_kill(sys_getpid(), sig);
+    var own[8];
+    store64(&own, 1 << (sig - 1));
+    sys_sigprocmask(SIG_UNBLOCK, &own, 0);
+    # Reached only as process 1 of a container, which its own signals do not end.
+    sys_exit(128 + sig);
+    return 0;
+}
+
+# Install the handler for the signals in TTY_SIGMASK_EXIT, before raw mode is
+# entered. One that this process ignores stays ignored: cyim may have been
+# started with `nohup`. If the kernel refuses, the signal keeps its default.
+fn _exit_catch() {
+    # struct kernel_sigaction: handler, flags, restorer, mask, 8 bytes each.
+    var act[32];
+    store64(&act, &_exit_on_signal);
+    # SA_RESTORER because x86_64 delivers nothing without it. The address is
+    # never used, since the handler does not return.
+    store64(&act + 8, 0x04000000);
+    store64(&act + 16, &_exit_on_signal);
+    # Blocked while the handler runs: the signals of TTY_SIGMASK_EXIT, because
+    # one can come twice. GNU `timeout` sends it to cyim and then to its whole
+    # process group, and a second one that is let through would end cyim before
+    # the terminal is back. The handler waits for nothing but the terminal, at
+    # most EXIT_WRITE_MS for a byte, so no second signal is needed to end it.
+    # And SIGTTOU (22): should the shell take the terminal between
+    # _tty_in_back's look and tty_cooked, cyim must not be stopped.
+    store64(&act + 24, TTY_SIGMASK_EXIT | (1 << 21));
+    var sig = 1;
+    while (sig < 64) {
+        if ((TTY_SIGMASK_EXIT & (1 << (sig - 1))) != 0) {
+            var old[32];
+            store64(&old, 0);
+            _exit_sigaction(sig, 0, &old);
+            if (load64(&old) != 1) { _exit_sigaction(sig, &act, 0); }   # 1 = SIG_IGN
+        }
+        sig = sig + 1;
+    }
+    return 0;
+}
 
 # Diagnostic probe: enter raw on stdin, write a banner, sleep ~50 ms
 # via nanosleep, leave raw, restore cursor. Returns 0 on success or
 # -1 if stdin is not a TTY. Calls `tty_raw` / `tty_cooked` from
 # darshana's termios module.
 fn tty_probe() {
+    _exit_catch();
     var rc = tty_raw(0);
     if (rc < 0) { return 0 - 1; }
     syscall(1, 1, "[cyim tty probe: raw mode active]\r\n", 35);
@@ -100,6 +249,9 @@ fn tty_probe() {
 #endif
 
 #ifdef CYRIUS_TARGET_AGNOS
+
+# agnos has no signal handlers, and no raw mode that would have to be undone.
+fn _exit_catch() { return 0; }
 
 # agnos peer. agnos has no termios raw mode — darshana's agnos `tty_raw`
 # returns -1 because the kernel console runs its own line discipline, so

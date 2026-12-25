@@ -1,55 +1,29 @@
 # makefile — GNU Make tokenizer grammar
 #
-# Rule scheme per ADR 0005. Makefile's surface:
-#   - `#` line comments.
-#   - Variable assignments: `=` (lazy), `:=` (immediate), `?=`
-#     (conditional), `+=` (append), `!=` (shell expansion in
-#     GNU 4.0+).
-#   - Automatic variables: `$@`, `$<`, `$^`, `$?`, `$*`, `$%`,
-#     `$+`, `$|` (and `$$`) are each one operator — listed below,
-#     ahead of a bare `$` (2.7.1; `special_vars` covered only three).
-#   - Function calls: `$(name args)` and `${name args}`.
-#   - Wildcards: `%` in pattern rules (`%.o: %.c`).
-#   - Conditional / include directives: `ifeq`, `ifneq`,
-#     `ifdef`, `ifndef`, `else`, `endif`, `include`,
-#     `-include`, `define`, `endef`, `export`, `unexport`,
-#     `override`, `vpath`.
-#   - `.PHONY:` is a special target — `.PHONY` tokenizes as
-#     `.` + `PHONY`; theme can re-pair.
+# Rule scheme per ADR 0005. Stand-in corpus (ADR 0006):
+# tests/corpus/Makefile — vidya ships no Makefile sample.
 #
-# Stand-in corpus per [ADR 0006](../docs/adr/0006-standin-corpus-policy.md):
-# vidya doesn't ship a Makefile reference sample yet. The
-# local `tests/corpus/Makefile` exercises every assignment
-# form, automatic variables, GNU function calls (`$(wildcard)`,
-# `$(shell)`, `$(notdir)`, `$(MAKE)`), pattern rules,
-# conditional flag blocks (`ifeq`/`ifdef`/`ifndef`), `.PHONY`,
-# and a small build graph. Replace with a vidya snapshot when
-# one ships.
+#   - `#` starts a comment anywhere outside quotes, in the middle of a word
+#     too, as make reads it; `\#` is a literal `#`.
+#   - A backslash before a `"`, a backtick or a backslash is one operator
+#     with it: `-DN=\"x\"` opens no string.
+#   - Automatic variables (`$@`, `$<`, `$^` …), `$$` and `$(call …)`'s
+#     `$1` are one operator each; `$(name)` is `$` `(` ident `)`.
+#   - `.PHONY` is `.` + ident, `-include` is `-` + keyword.
+#   - Tabs are whitespace: the recipe-line tab is not checked.
 #
-# Tab-sensitive recipes: GNU make requires recipe lines to
-# start with a tab (or the rule won't fire). At the byte level
-# tabs are just whitespace; this grammar doesn't (and can't)
-# enforce the column-0-tab rule. Documented for grammar
-# authors who might be tempted to add layout-sensitive
-# tokenization.
+# Recipes are read as make, not as shell. Known limits:
+#   - `#` in a recipe's shell word (`$${x#y}`, `$$#`) starts a comment.
+#   - An apostrophe in plain text (`$(info can't)`) opens a string. `\'` is
+#     `\` and a quote, which pairs `$(subst ','\'',$(X))` right but not a
+#     recipe's `'a'\''b'`.
+#   - `define … endef` bodies are read as code.
+#   - Three times GNU make (4.4) reads a `#` otherwise: inside `$(…)` it
+#     is text there, in the quotes of a variable's value it starts a
+#     comment, and a comment runs on after a backslash at its line's end.
 #
-# Filename dispatch: `filenames` below. A path ending in one of
-# them matches where the name starts the path or follows `/ . - _`
-# (not `notaMakefile`, 2.9.1), and so does `<name>.<suffix>` when no
-# extension claims it first — `Makefile.am`, `Makefile.in` (2.6.2,
-# ADR 0025) — for a suffix that starts with a letter and is not a
-# compression, patch or tool one (`Makefile.rej`, `Makefile.cmake`
-# are not, 2.9.1). `.mk` include files route here too (2.6.2).
-#
-# Known gaps (not triggered by the stand-in):
-#   - `define VAR …` … `endef` multi-line variable bodies
-#     tokenize as `define` keyword + ident + arbitrary content
-#     up to `endef`. Bodies are not wrapped as a string-pair
-#     token because the body can include any byte.
-#   - Recipe lines (after a tab) are arbitrary shell text. No
-#     attempt is made to route them to the shell grammar.
-#     Grammar composition (1.11.0) covers this class of
-#     concern.
+# Filenames: `filenames` below, and ADR 0025 for what routes here
+# (`Makefile.am` does, `Makefile.rej` does not).
 
 [grammar]
 name = "makefile"
@@ -68,29 +42,29 @@ number_0x      = false
 number_0b      = false
 number_0o      = false
 
-# Automatic variables are operators (below), not `special_vars` —
-# its byte set is shell's (`#?@!*$-`, digits), which missed `$<` `$^`
-# `$%` `$+` `$|`. A bare `$` is an operator, so `$(name)` is `$` + `(`
-# + ident + `)`.
+# Automatic variables are operators (below): the special_vars byte set is
+# shell's, without `$<`, `$^`, `$%`, `$+` and `$|`.
 special_vars = false
 unicode_ident = true
 char_literal  = false
 
-# Operators in longest-match order. Make-specific assignment
-# forms `:=`, `?=`, `+=`, `!=` (latter only in GNU 4.0+).
+# Operators in longest-match order. `&:` heads a grouped-target rule.
 operators = [
     "$@", "$<", "$^", "$?", "$*", "$%", "$+", "$|", "$$",
-    # `$1` … `$9`: `$(call f,a,b)` arguments (one token, as with
-    # `special_vars` through 2.7.0).
+    # `$1` … `$9`: `$(call f,a,b)` arguments.
     "$0", "$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9",
     "$",
+    ":::=", "::=", "&:", "::", "&&", "||",
     ":=", "?=", "+=", "!=",
     "=",
     "+", "-", "*", "/", "%",
     "<", ">",
     "&", "|", "^", "~",
     "@", "?", "!",
-    "\\",
+    # Escapes outside quotes, ahead of the bare `\`. Not `\'`: see the header.
+    # A backtick between `\\` and `\"` stands in a list of characters (julia's
+    # `METACHARACTERS := …\\`\"…`), not before a command: it opens nothing.
+    "\\\\`\\\"", "\\\\", "\\\"", "\\`", "\\#", "\\",
 ]
 
 punctuation = [
@@ -143,8 +117,7 @@ words = [
     "undefine", "load",
 ]
 
-# Command substitution inside a recipe line. Recipe bodies are shell,
-# so `` `date +%F` `` is ordinary Makefile content.
+# Command substitution in a recipe (`` `date +%F` ``): a string.
 [[rules]]
 kind = "string"
 match = "pair"

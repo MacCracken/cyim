@@ -12,9 +12,8 @@
 #   - `//` line comments (also valid).
 #   - `/* ... */` block comments.
 #   - Strings: `"..."` with `\` escapes and `${expr}`
-#     interpolation. Heredocs (`<<EOT … EOT` and `<<-EOT … EOT`)
-#     are not declared here; ruby.cyml's heredoc rule (ADR 0030)
-#     is the model.
+#     interpolation. A heredoc's body and terminator line
+#     (`<<EOT … EOT`, `<<-EOT … EOT`) are one string.
 #   - Numbers: integers and decimals. No hex / binary / octal.
 #   - Identifiers: `[A-Za-z_][A-Za-z0-9_-]*`. `-` in
 #     `ident_cont` for kebab-case names (`my-bucket`).
@@ -31,12 +30,13 @@
 # both comment forms, attribute/block distinction.
 #
 # Known gaps:
-#   - **Heredocs** `<<EOT ... EOT` / `<<-EOT ... EOT` — variable
-#     terminator. Not modeled; the body tokenizes as ordinary
-#     code (would be flagged in tests/corpus/concept.tf if used).
 #   - **String interpolation** `${expr}` — body tokenizes as part
-#     of the surrounding string. Same trade-off as JS template
-#     literals.
+#     of the surrounding string or heredoc, so a quote inside it
+#     (`"${f("x")}"`) splits the string. Same trade-off as JS
+#     template literals.
+#   - **A heredoc's body** ends at the first line that begins with the
+#     delimiter's name, whatever follows it; a name with a `-` counts up
+#     to that (`<<END-OF` ends after `END`, and `-OF` is code).
 #   - **Splat shorthand** `aws_instance.web.*.id` — splat `*`
 #     tokenizes as a 1-byte operator amidst the dotted access.
 #     Coverage holds; theme can re-pair.
@@ -67,12 +67,14 @@ unicode_ident = true
 char_literal  = false
 
 # Operators in longest-match order. HCL-specific: `=>` for
-# for-expressions, `...` for variadic / spread.
+# for-expressions, `...` for variadic / spread, `<<` before a heredoc's
+# delimiter (HCL has no shift).
 operators = [
+    "...",
+    "<<",
     "==", "!=", "<=", ">=",
     "&&", "||",
     "=>",
-    "...",
     "=", "+", "-", "*", "/", "%",
     "<", ">", "!",
     "?",
@@ -112,6 +114,22 @@ start = "//"
 kind = "comment"
 match = "line"
 start = "#"
+
+
+# Here-documents (ADR 0023, 0030). HCL trims blanks on both sides of the
+# terminator, for `<<EOT` and `<<-EOT` alike; `-` only strips the body's
+# indentation. `term_rest` is what lets blanks follow the terminator: a
+# body that missed it would run to the next one of that name.
+[[rules]]
+kind = "string"
+match = "heredoc"
+start = "<<"
+indent = "-"
+indent_by = "blanks"
+indent_always = true
+term_rest = true
+delim = "ident"
+blanks = false
 
 
 [[rules]]

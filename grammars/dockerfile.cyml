@@ -1,44 +1,28 @@
 # dockerfile — Dockerfile tokenizer grammar
 #
-# Rule scheme per ADR 0005. Dockerfile is line-oriented with a
-# fixed instruction-head vocabulary (FROM, RUN, COPY, etc.).
-# Per spec, instruction heads are **case-insensitive** —
-# `FROM`, `from`, and `From` are all the same instruction.
-# This grammar uses [ADR 0011](../docs/adr/0011-case-insensitive-keywords-default.md)'s
-# `case_insensitive_keywords` flag (same as SQL since 1.6.0)
-# so the canonical UPPER list matches all case variants.
+# Rule scheme per ADR 0005. Stand-in corpus (ADR 0006):
+# tests/corpus/Dockerfile — vidya ships no Dockerfile sample.
 #
-# Stand-in corpus per [ADR 0006](../docs/adr/0006-standin-corpus-policy.md):
-# vidya doesn't ship a Dockerfile reference sample yet. The
-# local `tests/corpus/Dockerfile` is a multi-stage build with
-# the modern `# syntax=docker/dockerfile:1.7` directive,
-# build-args, distroless runtime, JSON-form CMD/ENTRYPOINT,
-# OCI labels, healthcheck, and intentional case-mixing on the
-# instruction heads (UPPER / lower / Mixed) to exercise ADR
-# 0011. Replace with a vidya snapshot when one ships.
+#   - Instructions (`FROM`, `run`, `Copy`) are keywords in any case (ADR
+#     0011), wherever the word stands: `--from=` is `-` `-` keyword `=`.
+#   - `#` starts a comment only where a word starts (ADR 0022), as in the
+#     shell text of `RUN`: `${y#z}`, `a#b` and `http://x/#top` hold none.
+#     Parser directives (`# syntax=…`) are comments.
+#   - A backslash before a quote, a backtick, `#` or a backslash is one
+#     operator with it, so `\"` opens no string.
+#   - `$VAR` is `$` + ident.
 #
-# Variable expansion (`${VAR}`, `$VAR`): `$` and `@` are not
-# in `ident_start`. `$VAR` tokenizes as `$` op + `VAR` ident.
-# Coverage holds; theme can re-pair. (Unlike shell, Dockerfile
-# does not have a `special_vars` rule — Dockerfile's `$VAR`
-# is statically bound at build time, no runtime expansion
-# semantics.)
+# Known limits:
+#   - Heredoc bodies (`RUN <<EOF`) are read as code: a quote or `#` in one
+#     opens a string or a comment.
+#   - Text after an instruction is read as shell: an apostrophe in it
+#     (`MAINTAINER Pat O'Neil`) opens a string.
+#   - Outside `RUN` a `#` in mid-line is data to Docker; here ` #` starts a
+#     comment on every line.
+#   - With `# escape=` set to a backtick, one still opens a command string.
 #
-# Filename dispatch: Dockerfile uses no extension — `filenames`
-# below. A path ending in `Dockerfile` or `Containerfile` matches
-# where the name starts the path or follows `/ . - _` (so
-# `app.Dockerfile` too, but not `notaDockerfile` since 2.9.1), and
-# since 2.6.2 so does a variant like `Dockerfile.dev` when no
-# extension claims it first — its suffix must start with a letter
-# and not be a compression or tool one (`Dockerfile.5.gz` is not,
-# 2.9.1; ADR 0025). Other names need `--language=dockerfile`.
-#
-# Known gaps (not triggered by the stand-in):
-#   - Heredoc syntax (`COPY <<EOT`, etc.). Not declared here;
-#     it has the shape of shell.cyml's heredoc rule (ADR 0023).
-#   - Parser directives `# syntax=…` and `# escape=…` are
-#     plain `#` line comments at this layer; theme can re-pair
-#     by token text.
+# Filenames: `filenames` below, and ADR 0025 for what routes here
+# (`app.Dockerfile` and `Dockerfile.dev` do, `notaDockerfile` does not).
 
 [grammar]
 name = "dockerfile"
@@ -66,15 +50,15 @@ char_literal  = false
 case_insensitive_keywords = true
 
 operators = [
+    "&&", "||", "<<", ">>",
     "=", "+", "-", "*", "/",
     "<", ">",
     "&", "|", "^", "~",
-    # `#` never fires: the `#` line-comment rule (step 2) claims
-    # every `#` first. Unreachable but harmless.
+    # `#` inside a word: `${x#y}`, `a#b`.
     "!", "?", "@", "$", "#",
-    "\\",
-    # `%` appears in `RUN` bodies (shell `${x%%y}`, `printf` specs)
-    # and in Windows-form variables (`%APPDATA%`).
+    # Escapes outside quotes, ahead of the bare `\`.
+    "\\\\", "\\\"", "\\'", "\\`", "\\#", "\\",
+    # Shell `${x%%y}`, `printf` specs, Windows `%APPDATA%`.
     "%",
 ]
 
@@ -90,6 +74,7 @@ punctuation = [
 kind = "comment"
 match = "line"
 start = "#"
+start_after = " \t\n\r;&|()<>"
 
 
 [[rules]]
@@ -129,7 +114,7 @@ words = [
     "AS",
 ]
 
-# Command substitution inside a `RUN` body — `RUN` content is shell.
+# Command substitution in a `RUN` body: a string.
 [[rules]]
 kind = "string"
 match = "pair"

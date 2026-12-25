@@ -12,10 +12,10 @@ cyim-specific bits.
    documentation conventions.
 2. **Run the full local check** that CI runs:
    ```sh
-   cyrius deps                             # resolve vyakarana + cyim-lsp
+   cyrius deps                             # resolve the deps into lib/
    cyrius build src/main.cyr build/cyim    # default build
    CYRIUS_DCE=1 cyrius build ...           # DCE parity
-   cyrius test                             # all .tcyr suites (~973 assertions)
+   cyrius test                             # all .tcyr suites
    cyrius fuzz                             # fuzz harnesses
    cyrius smoke                            # tests/smcyr/* (LSP protocol harness)
    cyrius bench tests/perf.bcyr            # gap-buffer / search / render perf
@@ -46,7 +46,7 @@ features without a prior conversation:
   not runtime-loaded scripts. The refusal is on eval, not on
   bundles.
 - No GUI. cyim is a TTY editor.
-- No `:!cmd` shell-out. Use Ctrl-z + your shell + `fg`.
+- No `:!cmd` shell-out. Use a second terminal.
 - No modeline parsing. The `.cyimrc` config surface is the only
   load path for editor settings.
 
@@ -59,7 +59,7 @@ the editor's CVE surface stays small.
 Open against the cyim repo. Useful info to include:
 
 - cyim version (`./build/cyim --version`)
-- Cyrius toolchain version (`cyrius --version` or `cc5 --version`)
+- Cyrius toolchain version (`cyrius version` or `cycc --version`)
 - Repro steps (`cat keystrokes | script -q -c './build/cyim file' /dev/null`)
 - Expected vs. actual
 

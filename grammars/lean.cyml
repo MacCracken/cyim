@@ -1,21 +1,24 @@
-# lean — Lean 4 tokenizer grammar (2.9.9)
+# lean — Lean 4 tokenizer grammar
 #
 # Rule scheme per ADR 0005. Lean 4's surface at the token level:
 #
 #   - `--` line comments; `/- … -/` block comments, and the doc forms
 #     `/-- … -/` and `/-! … -/`. Lean's block comments nest; the pair
-#     rule closes at the first `-/` (the limit haskell, ocaml, rust and
-#     swift document too).
+#     rule closes at the first `-/`.
 #   - Strings `"…"` with `\` escapes; interpolated `s!"…"`, `m!"…"`,
 #     `f!"…"` (string prefixes, ADR 0027 — the `{x}` holes stay inside
-#     the string, ADR 0003); raw `r"…"` (a raw prefix) and `r#"…"#`
-#     (an inline heredoc rule: the closer repeats the `#` run, ADR 0030).
+#     the string, ADR 0003, so a quote inside one ends the string early);
+#     raw `r"…"` (a raw prefix) and `r#"…"#` (an inline heredoc rule: the
+#     closer repeats the `#` run, ADR 0030).
 #   - Char literals `'a'`, `'\n'` (ADR 0010). `'` also continues an
 #     identifier (`h'`, `x'`), which the identifier step takes first.
 #   - Identifiers with `'`, `!` and `?` (`get!`, `isEmpty?`) and any
 #     non-ASCII letter (`α`, `ℕ`); `«any text»` is one identifier.
 #     Dotted names (`Nat.succ`) are ident `.` ident.
-#   - `#eval`, `#check`, `#print` … at a line start: preprocessor lines.
+#   - `#eval`, `#check`, `#print` … in the first column: preprocessor lines,
+#     to the end of the line, so a comment or a string that opens on one and
+#     goes on below it is code from there on. Elsewhere `#` is an operator:
+#     `#v[1, 2]` is a vector and `#s` a cardinality.
 #   - Numbers: decimal, `0x` / `0b` / `0o`, floats, `1e10` (ADR 0026).
 #
 # Unicode operators (`→`, `←`, `↔`, `∀`, `∃`, `λ`, `×`, `≤`, `⟨⟩`)
@@ -46,8 +49,7 @@ number_0x      = true
 number_0b      = true
 number_0o      = true
 number_float   = true      # `1.5`, `1e10` (ADR 0026)
-# `h.2.2` is two projections, not `h . 2.2` (2.9.12 audit, reviewer A;
-# Mathlib writes them everywhere).
+# `h.2.2` is two projections, not `h . 2.2`.
 number_tuple_index = true
 
 special_vars = false
@@ -58,14 +60,14 @@ string_prefixes = ["s!", "m!", "f!"]
 raw_string_prefixes = ["r"]
 
 operators = [
-    "<|>", "<$>", "<*>", ">>=", "|>.",
-    ":=", "=>", "->", "<-", "<|", "|>", "::", "++",
+    "<|>", "<$>", "<*>", "<;>", ">>=", "|>.",
+    "&&&", "|||", "^^^", "<<<", ">>>",
+    ":=", "=>", "->", "<-", "<|", "|>", "::", "++", "<*", "*>", "//",
     "==", "!=", "<=", ">=", "&&", "||", "..",
     "=", "+", "-", "*", "/", "%", "^",
     "<", ">", "!", "?", "@", "$", "|", "&", "~",
     # `` `Name `` and `` `(term) `` quotations; `#[1, 2]` arrays (a `#`
     # mid-line, or before no letter); `'` after a bracket (`xs[i]'h`).
-    # Found by 60 real lean4 sources: 513 error tokens without them.
     "``", "`", "#", "'",
 ]
 
@@ -92,12 +94,13 @@ kind = "comment"
 match = "line"
 start = "--"
 
-# `#eval`, `#check`, `#print`, `#reduce`, `#exit` … — commands.
+# `#eval`, `#check`, `#print`, `#reduce`, `#exit` … — commands. Only in
+# the first column: after a blank a `#` may start a term.
 [[rules]]
 kind = "preprocessor"
 match = "line"
 start = "#"
-start_after = " \t\n\r"
+start_after = "\n\r"
 followed_by = "a-z"
 
 [[rules]]
@@ -127,11 +130,12 @@ words = [
     # Declarations
     "def", "theorem", "lemma", "example", "abbrev", "instance",
     "structure", "class", "inductive", "where", "extends", "deriving",
-    "axiom", "opaque",
+    "axiom", "opaque", "mutual",
     # Terms
     "fun", "let", "in", "have", "show", "from", "by", "do", "then",
     "else", "if", "match", "with", "for", "unless", "return", "mut",
-    "try", "catch", "finally", "calc", "at", "sorry",
+    "while", "repeat", "break", "continue",
+    "try", "catch", "finally", "calc", "suffices", "nomatch", "at", "sorry",
     "true", "false", "Type", "Prop", "Sort",
     # Modules and scoping
     "namespace", "section", "end", "open", "import", "export",

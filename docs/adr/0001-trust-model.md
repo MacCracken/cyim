@@ -74,7 +74,8 @@ In particular:
    > the file: saving is atomic by default (sibling temp + `rename`), with
    > an enumerated set of file shapes — symlinks, hardlink sets,
    > non-regular files, files owned by another uid, non-writable
-   > directories, and agnos — that still write in place. The last sentence
+   > directories, agnos, and (since 1.14.0) files with extended attributes
+   > a new file would not have — that still write in place. The last sentence
    > above is no longer true as written: cyim now has atomic-write
    > semantics for the ordinary case.
 

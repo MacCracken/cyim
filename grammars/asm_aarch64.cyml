@@ -1,50 +1,32 @@
-# asm_aarch64 — AArch64 (ARM 64-bit) assembly tokenizer grammar
+# asm_aarch64 — AArch64 (ARM 64-bit) assembly tokenizer grammar (GAS)
 #
-# Rule scheme per ADR 0005. Same tokenizer shape as
-# `asm_x86_64.cyml` but tuned for ARM GAS conventions:
+# Rule scheme per ADR 0005. The shape of asm_x86_64.cyml with ARM's
+# conventions:
 #
-#   - Line comments are `//` (NOT `#` — `#` is the immediate-
-#     operand prefix in ARM, e.g. `mov w0, #5`).
-#   - Block comments `/* … */` follow the same shape as C.
-#   - `.` is in BOTH `ident_start` and `ident_cont` so that ARM
-#     conditional branches (`b.eq`, `b.ne`, `b.lt`, …) tokenize
-#     as a single `ident`. Same trick captures GAS directives
-#     (`.global`, `.section`) and local labels (`.is_digit_yes`).
-#     Bare `.` (current-address marker) still tokenizes as a
-#     length-1 ident — `_ds_scan_ident` returns 1 when the next
-#     byte is whitespace.
+#   - `//` and `/* … */` comments. `#` is the immediate prefix
+#     (`mov w0, #5`), and a comment only as a line's first byte.
+#   - `.` is in both `ident_start` and `ident_cont`: a conditional branch
+#     (`b.eq`), a directive (`.global`) and a local label (`.loop`) are
+#     one identifier each, and so is a bare `.`, the current address.
 #
-# Dispatch: `.s` and `.S` are shared with `asm_x86_64`. Routing is
-# automatic — `_detect_asm_flavor` in `src/detect.cyr` sniffs the
-# buffer and votes ARM vs x86 (ADR 0015), so `vyk file.s` picks
-# this grammar on ARM sources without `--language`. `--language=
-# asm_aarch64` still forces it. (This note used to tell ARM users
-# to always pass `--language` and called content-based detection a
-# "future pass (1.13.0)"; it landed in 1.11.2.)
+# Dispatch: `.s` and `.S` are shared with asm_x86_64. `_detect_asm_flavor`
+# in src/detect.cyr reads the buffer and votes (ADR 0015); `--language=
+# asm_aarch64` forces this grammar. `.asm` is nasm.cyml's, whose `;`
+# comments this grammar does not have (ADR 0025).
 #
-# `.asm` is not claimed: it is NASM / MASM / armasm territory, whose
-# `;` comments this grammar does not have (AArch64 GAS uses `//`).
-# Listed until 2.6.2 but never routed (ADR 0025). `.asm` belongs to
-# nasm.cyml (2.9.9); `detect_language_combined` sends an `.asm` or
-# `.nasm` file that reads as GNU as to the asm flavour vote above
-# (ADR 0015, amended 2.9.9).
+# Known directives are keywords. Opcodes (`mov`, `b.eq`) and registers
+# (`x0`, `sp`) are identifiers: the sets are large and grow (ADR 0004).
 #
-# Opcodes (`mov`, `bl`, `stp`, `ldp`, `ldrb`, `cmp`, `b.eq`,
-# `ret`, …) and registers (`x0`-`x30`, `w0`-`w30`, `sp`, `pc`,
-# `lr`, `xzr`, `wzr`, …) tokenize as `TK_IDENT`, NOT
-# `TK_KEYWORD`. ARM aarch64 has ~500 instructions plus SIMD/SVE
-# extensions — the keyword-list approach doesn't scale, and per
-# [ADR 0004](../docs/adr/0004-shell-builtins-as-ident.md) the
-# right place to colour opcodes-vs-other-idents is the theme
-# renderer's secondary palette.
+# Corpus: tests/corpus/asm_aarch64.s (vidya-backed).
 #
-# Known gaps (not triggered by the vidya sample):
-#   - Float literals (`1.5`). Asm rarely uses these inline; the
-#     `.float 1.5` directive form would tokenize as
-#     `keyword(.float)` + `number(1)` + `ident(.5)`. Same
-#     limitation as `asm_x86_64`.
-#   - `;` instruction-separator syntax (rare on ARM). Today
-#     tokenizes as punctuation.
+# Known limits:
+#   - A C preprocessor line in a `.S` file (`#define`, `#include`) reads
+#     as code, `#` and an identifier; written `# define`, as a comment.
+#   - GAS takes `#` after leading blanks as a comment too; here that line
+#     reads as code.
+#   - Floats split: `1.5` is `1` and `.5`.
+#   - `0b`, a jump back to the local label `0:`, is one number; `1b` is a
+#     number and an identifier.
 
 [grammar]
 name = "asm_aarch64"
@@ -61,7 +43,7 @@ ident_cont  = "A-Za-z0-9_."
 
 number_decimal = true
 number_0x      = true
-number_0b      = false
+number_0b      = true
 number_0o      = false
 
 special_vars = false
@@ -89,8 +71,9 @@ operators = [
     # ELF symbol type (`.type f, @function`). `\` references a
     # `.macro` parameter and continues a line. `$` leads AArch64
     # mapping symbols (`$x` code, `$d` data). `'` is a GNU as
-    # character constant.
-    "$", "@", "'", "\\",
+    # character constant, which needs no closing quote: `'"` and
+    # `'\"` are one operator each, or their `"` would open a string.
+    "$", "@", "'\\\"", "'\"", "'", "\\",
 ]
 
 # Punctuation. `{` `}` for register lists (LDM / STM / TBX),
@@ -103,16 +86,23 @@ punctuation = [
 
 # ── Rules ──────────────────────────────────────────────────────────
 
-# ARM GAS line comments. Note `#` is the immediate prefix, not
-# a comment marker — handled as an operator above.
 [[rules]]
 kind = "comment"
 match = "line"
 start = "//"
 
 
-# Block comments `/* … */`. Non-nestable, simple greedy match —
-# same shape as the C grammar's rule introduced in ADR 0009.
+# `#` as a line's first byte is a comment. Not before a letter: in a `.S`
+# file that is a C preprocessor line, and its text is code.
+[[rules]]
+kind = "comment"
+match = "line"
+start = "#"
+start_after = "\n"
+not_followed_by = "A-Za-z"
+
+
+# Block comments `/* … */`; they do not nest.
 [[rules]]
 kind = "comment"
 match = "pair"

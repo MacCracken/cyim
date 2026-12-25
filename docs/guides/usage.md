@@ -165,7 +165,7 @@ all six pattern verbs (`--grep`, `--grepfiles`,
 
 ```sh
 cyim --grep --regex=ere '\bTODO\b' src/main.cyr   # word-boundary anchored
-cyim --replace-all --regex=re2 'fn (\w+)' 'pub fn \1' src/lib.cyr
+cyim --replace-all --regex=re2 'old_\w+' 'new_name' src/lib.cyr
 cyim --grep --regex=fuzzy --fuzzy-edits=2 'TS_LEX_JSXSKIP' src/lex.cyr
 ```
 
@@ -174,15 +174,43 @@ Six flavors ship:
 | Flavor   | Engine | Notes |
 |----------|--------|-------|
 | `ere`    | cyrius stdlib Pike NFA | POSIX-ERE-ish; default for casual regex |
-| `bre`    | niyama BRE | POSIX-BRE; archaic but stable for vim users |
+| `bre`    | niyama BRE | POSIX-BRE with GNU's `\+` `\?` `\|` `\w` `\b` and backreferences (since 1.14.0) |
 | `re2`    | niyama RE2 | RE2-ish; linear-time, no backreferences |
-| `pcre`   | niyama PCRE | PCRE-ish; richer but step-limited (no catastrophic backtracking) |
+| `pcre`   | niyama PCRE | PCRE-ish, with lookaround and backreferences; step-limited |
 | `vim`    | niyama vim | vim's regex flavor; for vim users porting `:s` patterns |
 | `fuzzy`  | niyama fuzzy | Levenshtein edit-distance match; pair with `--fuzzy-edits=<n>` |
 
-Backreferences (`\1`-style) are deferred per niyama's long-term
-security-against-misuse plan. Surface in `cyim --help` for the
-flavor list. ADR 0002 documents the extensibility shape.
+**Backreferences** (`\1` to `\9` in the pattern) work in `bre` and `pcre`:
+
+```sh
+cyim --grep --regex=bre '\b\(\w\+\) \1\b' notes.txt   # a word written twice
+cyim --grep --regex=pcre '\b(\w+) \1\b' notes.txt     # the same
+```
+
+`re2` and `vim` refuse a pattern that has one (exit 2). `ere` does not know
+them and reads `\1` as the character `1`. In every flavor NEW is literal
+text: a `\1` in it is written as `\1`, not as what the group matched.
+
+**A search can give up.** `pcre`, and `bre` with a backreference, try
+alternatives one after the other, and a pattern such as `(a+)+!` can need
+more tries than anyone would wait for. So each search may take 1,000,000
+steps, plus 128 for every byte of the text it searches. One that needs more
+ends the verb with exit 2 and a message:
+
+```
+cyim: regex search gave up (too much backtracking) at line 12 of notes.txt
+cyim --replace: regex search gave up (too much backtracking); FILE not changed
+```
+
+`--grep` has printed the matches in front of that line by then. A replace
+verb has written nothing. Through 1.13.2 such a search counted as "no match".
+
+On a file of several megabytes a search can take long before it gives up or
+answers: `.*NEEDLE` over one line of 4 MB took 16 to 32 seconds on a busy
+machine, and `re2` 0.2. `re2` never gives up.
+
+[ADR 0002](../adr/0002-regex-extensibility-shape.md) documents how the
+flavors plug in.
 
 ### Modifiers — `--wc`, `--expect`, `--expect-N`
 
@@ -358,7 +386,7 @@ Exit codes (verb-disambiguated where noted):
 |------|---------|
 | 0    | Success (or, for `--grep`, ≥1 match) |
 | 1    | Save failed (`--write`/`--replace[-all]`) \| no match (`--grep`) \| `--dry-run`: the edit would change nothing |
-| 2    | Bad CLI args (missing positional, empty pattern, malformed `--expect-N`) |
+| 2    | Bad CLI args (missing positional, empty pattern, malformed `--expect-N`) \| a `--regex=` search gave up (since 1.14.0) |
 | 3    | File not found, or not readable as a file (a directory, a read error; since 1.12.3) |
 | 4    | OLD not found in FILE (`--replace[-all]`; suppressed when `--expect-N=0`) \| line range past the end (`--replace-lines`, `--batch-lines`) |
 | 5    | OLD occurs more than once and `--replace-all` not used |
@@ -614,8 +642,7 @@ deferred mark items.
 ## LSP integration
 
 cyim folds in [cyim-lsp](https://github.com/MacCracken/cyim-lsp)
-via the sandhi pattern (since v1.4.0; current dep tag 1.2.1 as
-of v1.6.0). With `cyrius-lsp` on PATH (the cyrius
+via the sandhi pattern (since v1.4.0). With `cyrius-lsp` on PATH (the cyrius
 toolchain installs it at `~/.cyrius/bin/cyrius-lsp`), opening a
 `.cyr` file lazily spawns the server and surfaces:
 
@@ -630,11 +657,16 @@ toolchain installs it at `~/.cyrius/bin/cyrius-lsp`), opening a
   reference site as `filename:line:col`. j/k navigates, Enter
   jumps, Esc/q dismisses.
 - **`:lsp-restart`** — kill + respawn the server. Useful after
-  upgrading the cyrius toolchain.
+  upgrading the cyrius toolchain, or when the server did not start:
+  since 1.14.0 cyim does not try again by itself after a failed start.
 - **`:lsp-status`** — print server pid + describe state.
 - **`:lsp-goto-def`** / **`:lsp-find-refs`** — same as `gd` / `gr`,
   ex-command form. The keymap surface is muscle-memory; the
   ex-commands are the typed-out form.
+
+`gd` and `gr` wait up to 5 seconds for the server's answer. A start has 10
+seconds, and a stop ends the server after a few seconds at most. cyim reads
+no keys while it waits; what you type then is handled afterwards.
 
 Built-in `gg` (first line) wins on conflict against any plugin
 attempt to bind `(KEY_G, 'g')` per
@@ -679,8 +711,9 @@ selection in view.
 - **No system clipboard.** The yank register is internal-only. System
   clipboard wiring belongs in the compositor (`aethersafha`); not in
   the editor.
-- **No `:!cmd`.** Shell-out is deliberately absent. `Ctrl-z` to your
-  shell, do the thing, `fg` back.
+- **No `:!cmd`.** Shell-out is deliberately absent, and `Ctrl-z` does not
+  suspend cyim: in raw mode it is a key like any other. Use a second
+  terminal.
 - **Plugins exist, but as bundles, not scripts.** AOT-compiled
   Cyrius distfiles fold into the binary at build time via the
   sandhi pattern (vyakarana, niyama, cyim-lsp, trailing_ws all
@@ -702,6 +735,23 @@ does not answer `TIOCGWINSZ` — cyim falls back to 24×80 and keeps going.
 
 Absurd sizes are clamped rather than trusted: a terminal reporting 65535
 columns gets a drawable grid, not a crash.
+
+---
+
+## When a signal ends cyim
+
+Since 1.14.0 a SIGTERM, SIGHUP or SIGINT from another process (`kill`, a
+closing terminal, a service manager) puts the terminal back in cooked mode,
+leaves the alternate screen, and then ends cyim by that signal, so the shell
+sees 143, 129 or 130. **Unsaved changes are lost.**
+
+- It works at any moment, also while cyim waits for a language server, and when
+  the signal comes twice, as GNU `timeout 60 cyim file` sends it.
+- In the background (`cyim file &`) the terminal is the shell's, so cyim ends
+  and leaves the terminal as it is.
+- `Ctrl-C` typed in the editor is a key, not a signal.
+- A signal that cyim's parent told it to ignore (`nohup cyim …`) stays ignored.
+- On agnos nothing changes.
 
 ---
 
@@ -727,6 +777,11 @@ together if the editor was busy, for example re-highlighting a large file,
 while you typed exactly those three and paused. Type the `O` again. Through
 1.13.0 the opposite happened: F1 opened a line above and typed `P`. The
 [keymap reference](keymap.md) has the rule.
+
+**"save failed" for a program that is running.** Since 1.14.0 a file with an
+ACL or another extended attribute is written in place, so that it keeps them,
+and the kernel lets nobody write into a program that is running. Nothing has
+changed in the file. End the program and save again.
 
 **I see `<9b>` (or `<85>`, …) in a file.** That is a C1 control byte —
 an 8-bit terminal control — shown instead of being sent to your terminal

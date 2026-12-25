@@ -16,6 +16,7 @@ import random
 import select
 import subprocess
 import sys
+import tempfile
 import time
 
 CYIM = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "cyim")
@@ -1020,17 +1021,24 @@ def main():
     print("=== v1.11.0 terminal safety, key sequences, SIGPIPE ===")
     import shutil
 
-    def spawn111(path, stdout_fd=None):
+    def spawn111(path, stdout_fd=None, child=None, ctty=True):
+        """Run `cyim path` on a new pty; `child`, if given, runs in the child
+        just before the exec. With `ctty` false the pty is not its session's
+        controlling terminal. Returns (pid, pty master)."""
         m, sl = pty.openpty()
         fcntl.ioctl(sl, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
         pid = os.fork()
         if pid == 0:
             os.setsid()
-            fcntl.ioctl(sl, termios.TIOCSCTTY, 0)
+            if ctty:
+                fcntl.ioctl(sl, termios.TIOCSCTTY, 0)
             os.dup2(sl, 0); os.dup2(sl, 2)
             os.dup2(stdout_fd if stdout_fd is not None else sl, 1)
             os.close(m); os.close(sl)
-            signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+            for s in (signal.SIGPIPE, signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+                signal.signal(s, signal.SIG_DFL)
+            if child is not None:
+                child()
             os.execv(CYIM, [CYIM, path])
         os.close(sl)
         fcntl.fcntl(m, fcntl.F_SETFL, os.O_NONBLOCK)
@@ -1249,6 +1257,43 @@ def main():
     else:
         print("  SKIP: cyrius-lsp not on PATH — the language-server SIGPIPE case needs it")
 
+    # The server starts with none of cyim's signals blocked, and one that does
+    # not start is tried once, not at every edit (cyim-lsp 1.5.6; with 1.5.5
+    # this logged eleven starts, each with SIGWINCH and SIGPIPE blocked).
+    d111 = tempfile.mkdtemp(prefix="cyim-lsp-smoke-")
+    log111 = os.path.join(d111, "starts")
+    with open(os.path.join(d111, "cyrius-lsp"), "w") as fh:
+        # Only builtins: a shell that forks blocks SIGCHLD while it does.
+        fh.write("#!/bin/sh\nwhile read -r k v; do\n"
+                 f'  if [ "$k" = SigBlk: ]; then echo "$v" >> {log111}; fi\n'
+                 "done < /proc/self/status\n")
+    os.chmod(os.path.join(d111, "cyrius-lsp"), 0o755)
+    p111 = os.path.join(d111, "edit.cyr")
+    with open(p111, "w") as fh:
+        fh.write("var x = 1234567890;\n")
+
+    def fake_first():
+        os.environ["PATH"] = d111 + ":" + os.environ["PATH"]
+
+    pid, m = spawn111(p111, child=fake_first)
+    drain111(m, 0.5)
+    for _ in range(10):
+        os.write(m, b"x")
+        drain111(m, 0.1)
+    _, st = finish111(pid, m, b":wq\r")
+    with open(p111) as fh:
+        got = fh.read()
+    starts = []
+    if os.path.exists(log111):
+        with open(log111) as fh:
+            starts = fh.read().split()
+    if clean_exit(st) and got == "34567890;\n" and starts == ["0" * 16]:
+        print("  PASS: a language server that exits at once is started once, with no signal blocked")
+    else:
+        print(f"  FAIL: ten edits, a server that exits at once: {desc(st)}, file {got!r}, starts {starts!r}")
+        ok = False
+    shutil.rmtree(d111)
+
     # Teardown order + SIGPIPE guard: stdout is a pipe whose reader is gone.
     # 1.10.1 died on its first write with the terminal still raw.
     rfd, wfd = os.pipe()
@@ -1288,6 +1333,393 @@ def main():
         print(f"  FAIL: stdout to a dead pipe: {desc(st)}, terminal cooked = {cooked}")
         ok = False
 
+    # A file with an attribute is saved in place (ADR 0006, condition 7), and the
+    # kernel lets nobody write into a program that runs. So that save fails, and
+    # nothing changes. Through 1.13.2 a new file without the attribute took the
+    # program's name.
+    p111 = "/tmp/cyim-busy-smoke"
+    shutil.copy(CYIM, p111)
+    with open(p111, "rb") as fh:
+        program = fh.read()
+
+    def save_busy():
+        r = subprocess.run([CYIM, "--write", p111], input=b"new\n", capture_output=True)
+        with open(p111, "rb") as fh:
+            return r.returncode, fh.read()
+
+    try:
+        os.setxattr(p111, "user.cyim", b"1")
+    except OSError:
+        print("  SKIP: a running program with an attribute — /tmp has no user attributes")
+    else:
+        with subprocess.Popen([p111, "--headless", "/tmp/cyim-signal-smoke.txt"],
+                              stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as busy:
+            while_busy = save_busy()
+            busy.stdin.close()
+        after = save_busy()
+        left = [n for n in os.listdir("/tmp") if n.startswith("cyim-busy-smoke.")]
+        if while_busy == (1, program) and after == (0, b"new\n") \
+                and os.getxattr(p111, "user.cyim") == b"1" and left == []:
+            print("  PASS: a running program with an attribute: not saved, not touched; saved once it has ended")
+        else:
+            print(f"  FAIL: a running program with an attribute: exit {while_busy[0]}, untouched = "
+                  f"{while_busy[1] == program}; ended: exit {after[0]}; left behind {left}")
+            ok = False
+    os.unlink(p111)
+
+    # BUG-010: a signal from outside gives the terminal back, and cyim then ends
+    # by that signal. Through 1.13.2 such a signal left the terminal raw, on the
+    # alternate screen.
+    print("=== v1.14.0 a signal from outside ===")
+    import resource
+
+    LEAVE = b"\x1b[?1049l\x1b[0m"
+
+    def is_cooked(m):
+        lflag = termios.tcgetattr(m)[3]
+        return bool(lflag & termios.ICANON) and bool(lflag & termios.ECHO)
+
+    def ended_by(st, sig):
+        return st is not None and os.WIFSIGNALED(st) and os.WTERMSIG(st) == sig
+
+    def until111(m, what, sec=5):
+        """Collect output until `what` is in it, at most `sec` seconds. A busy
+        machine takes its time, so what a case needs first is waited for."""
+        out = b""
+        t0 = time.time()
+        while what not in out and time.time() - t0 < sec:
+            out += drain111(m, 0.02)
+        return out
+
+    def signal111(m, pid, sig, read=True, to=None):
+        """Send `sig` to `pid`, or to `to`, and wait for `pid`, at most 3 s,
+        collecting what is still written (afterwards only, unless `read`).
+        Returns (output, wait status or None if it had to be killed, cooked?)."""
+        os.kill(pid if to is None else to, sig)
+        out = b""
+        st = None
+        t0 = time.time()
+        while st is None and time.time() - t0 < 3:
+            if read:
+                out += drain111(m, 0.1)
+            else:
+                time.sleep(0.1)
+            wpid, s2 = os.waitpid(pid, os.WNOHANG)
+            if wpid == pid:
+                st = s2
+        if st is None:
+            os.kill(pid, 9)
+            os.waitpid(pid, 0)
+        cooked = is_cooked(m)
+        out += drain111(m, 0.1)
+        os.close(m)
+        return out, st, cooked
+
+    p111 = "/tmp/cyim-signal-smoke.txt"
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        with open(p111, "wb") as fh:
+            fh.write(b"x\n")
+        pid, m = spawn111(p111)
+        until111(m, b"NORMAL")
+        raw = not is_cooked(m)
+        os.write(m, b"iunsaved")
+        until111(m, b"unsaved")
+        out, st, cooked = signal111(m, pid, sig)
+        with open(p111, "rb") as fh:
+            kept = fh.read() == b"x\n"
+        if raw and cooked and out.endswith(LEAVE) and kept and ended_by(st, sig):
+            print(f"  PASS: {sig.name} — terminal cooked, main screen back, ended by that signal")
+        else:
+            print(f"  FAIL: {sig.name}: {desc(st)}, terminal was raw = {raw}, is cooked = {cooked}, "
+                  f"file kept = {kept}, last output {out[-40:]!r}")
+            ok = False
+
+    # `nohup cyim`: an ignored signal stays ignored, and the others still work.
+    pid, m = spawn111(p111, child=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN))
+    until111(m, b"NORMAL")
+    os.kill(pid, signal.SIGHUP)
+    drain111(m, 0.3)
+    wpid, st = os.waitpid(pid, os.WNOHANG)
+    if wpid == 0:
+        _, st, cooked = signal111(m, pid, signal.SIGTERM)
+        if cooked and ended_by(st, signal.SIGTERM):
+            print("  PASS: an ignored SIGHUP stays ignored, and SIGTERM still ends it")
+        else:
+            print(f"  FAIL: SIGTERM with SIGHUP ignored: {desc(st)}, terminal cooked = {cooked}")
+            ok = False
+    else:
+        os.close(m)
+        print(f"  FAIL: an ignored SIGHUP ended the editor ({desc(st)})")
+        ok = False
+
+    # Room for descriptors up to 4: the SIGPIPE guard and the resize signalfd,
+    # and none for the epoll set. Up to 3: only the guard, so the handler cannot
+    # open /proc either. The editor runs without a resize watch, and a signal
+    # does the same as ever.
+    for last in (4, 3):
+        def few_left():
+            os.closerange(3, 256)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (last + 1, last + 1))
+
+        pid, m = spawn111(p111, child=few_left)
+        until111(m, b"NORMAL")
+        os.write(m, b"i")
+        out = until111(m, b"INSERT")
+        _, st, cooked = signal111(m, pid, signal.SIGTERM)
+        if b"INSERT" in out and cooked and ended_by(st, signal.SIGTERM):
+            print(f"  PASS: descriptors only up to {last} — the editor runs, and SIGTERM ends it cooked")
+        else:
+            print(f"  FAIL: SIGTERM with descriptors up to {last}: {desc(st)}, terminal cooked = {cooked}")
+            ok = False
+
+    # Process 1 of a container is not ended by a signal it sends itself, so the
+    # handler exits with the shell's number for it. (1.13.2 ran on: the kernel
+    # drops a signal that process 1 has no handler for.)
+    contained = ["unshare", "-Urpf", "--kill-child"]
+    if shutil.which("unshare") and subprocess.run(contained + ["true"], capture_output=True).returncode == 0:
+        pid, m = spawn111(p111, child=lambda: os.execvp("unshare", contained + [CYIM, p111]))
+        until111(m, b"NORMAL")
+        with open(f"/proc/{pid}/task/{pid}/children") as fh:
+            inside = int(fh.read().split()[0])
+        # `unshare` ends a moment after cyim, and hands its exit code on.
+        out, st, cooked = signal111(m, pid, signal.SIGTERM, to=inside)
+        if cooked and out.endswith(LEAVE) and st is not None and os.WIFEXITED(st) and os.WEXITSTATUS(st) == 143:
+            print("  PASS: SIGTERM to cyim as process 1 of a container — terminal cooked, exit 143")
+        else:
+            print(f"  FAIL: SIGTERM to cyim as process 1: {desc(st)}, terminal cooked = {cooked}, output {out[-40:]!r}")
+            ok = False
+    else:
+        print("  SKIP: no unprivileged namespaces here — cyim as process 1 of a container needs them")
+
+    # The probe holds raw mode for 50 ms, and never leaves the main screen. On a
+    # busy machine it can be done before the signal goes out: then once more.
+    for _ in range(5):
+        pid, m = spawn111("--probe")
+        until111(m, b"raw mode active")
+        more, st, cooked = signal111(m, pid, signal.SIGTERM)
+        if not clean_exit(st):
+            break
+    if cooked and b"\x1b[?1049l" not in more and ended_by(st, signal.SIGTERM):
+        print("  PASS: SIGTERM during --probe — terminal cooked, ended by that signal")
+    else:
+        print(f"  FAIL: SIGTERM during --probe: {desc(st)}, terminal cooked = {cooked}, output {more!r}")
+        ok = False
+
+    # A terminal that does not control cyim's session knows no background.
+    pid, m = spawn111(p111, ctty=False)
+    until111(m, b"NORMAL")
+    raw = not is_cooked(m)
+    out, st, cooked = signal111(m, pid, signal.SIGTERM)
+    if raw and cooked and out.endswith(LEAVE) and ended_by(st, signal.SIGTERM):
+        print("  PASS: SIGTERM on a terminal that is not the controlling one — cooked, main screen back")
+    else:
+        print(f"  FAIL: SIGTERM on a terminal that is not the controlling one: {desc(st)}, "
+              f"terminal was raw = {raw}, is cooked = {cooked}, last output {out[-40:]!r}")
+        ok = False
+
+    # cyim is not always waiting for a key. Here its language server answers
+    # `initialize` and never reads, and the file does not fit into the pipe, so
+    # the first edit blocks cyim in the write.
+    d111 = tempfile.mkdtemp(prefix="cyim-lsp-smoke-")
+    with open(os.path.join(d111, "cyrius-lsp"), "w") as fh:
+        fh.write("#!/bin/sh\n"
+                 "printf 'Content-Length: 36\\r\\n\\r\\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}'\n"
+                 "exec sleep 20\n")
+    os.chmod(os.path.join(d111, "cyrius-lsp"), 0o755)
+    p111 = os.path.join(d111, "big.cyr")
+    with open(p111, "w") as fh:
+        fh.write("var x = 1234567890;\n" * 10000)
+    for how in ("SIGTERM", "a closed terminal"):
+        pid, m = spawn111(p111, child=fake_first)
+        until111(m, b"NORMAL")
+        os.write(m, b"x")
+        drain111(m, 1.0)
+        os.write(m, b"ii")
+        silent = drain111(m, 0.5) == b""       # blocked: no frame for the keys
+        if how == "SIGTERM":
+            out, st, cooked = signal111(m, pid, signal.SIGTERM)
+            good = cooked and out.endswith(LEAVE) and ended_by(st, signal.SIGTERM)
+        else:
+            os.close(m)
+            good, st, t0 = False, None, time.time()
+            while st is None and time.time() - t0 < 3:
+                time.sleep(0.05)
+                wpid, s2 = os.waitpid(pid, os.WNOHANG)
+                if wpid == pid:
+                    st = s2
+            if st is None:
+                os.kill(pid, 9)
+                os.waitpid(pid, 0)
+            good = ended_by(st, signal.SIGHUP)
+        if silent and good:
+            print(f"  PASS: {how} ends cyim blocked in a write to its language server")
+        else:
+            print(f"  FAIL: {how} during a write to the language server: {desc(st)}, blocked = {silent}")
+            ok = False
+    shutil.rmtree(d111)
+
+    # The same for a terminal that nobody reads. The way back to the main screen
+    # does not fit there either, and cyim gives that up, not its end.
+    p111 = "/tmp/cyim-signal-smoke.txt"
+    with open(p111, "wb") as fh:
+        fh.write((b"word " * 15 + b"\n") * 200)
+
+    def unread111():
+        """cyim, blocked in a write to a terminal that is full: keys make it draw
+        until the terminal has had no room for 0.2 s."""
+        pid, m = spawn111(p111)
+        until111(m, b"NORMAL")
+        sl = os.open(os.readlink(f"/proc/{pid}/fd/1"), os.O_RDWR | os.O_NOCTTY)
+        full, t0 = 0, time.time()
+        while full < 10 and time.time() - t0 < 10:
+            try:
+                os.write(m, b"jk")
+            except BlockingIOError:
+                pass
+            time.sleep(0.02)
+            full = 0 if select.select([], [sl], [], 0)[1] else full + 1
+        os.close(sl)
+        return pid, m
+
+    pid, m = unread111()
+    out, st, cooked = signal111(m, pid, signal.SIGTERM, read=False)
+    if cooked and LEAVE not in out and ended_by(st, signal.SIGTERM):
+        print("  PASS: SIGTERM ends cyim blocked in a write to a terminal that nobody reads")
+    else:
+        print(f"  FAIL: SIGTERM with a terminal that nobody reads: {desc(st)}, terminal cooked = {cooked}, "
+              f"unread {len(out)} bytes, the way back among them = {LEAVE in out}")
+        ok = False
+
+    # A second signal while cyim gives the terminal back, as `timeout` sends one:
+    # it must not cut that short, nor start it again. The full terminal holds cyim
+    # at that place for half a second. When this script itself takes longer than
+    # that to read, the way back is rightly missing, and the case runs again.
+    for second in (signal.SIGTERM, signal.SIGHUP):
+        for _ in range(5):
+            pid, m = unread111()
+            os.kill(pid, signal.SIGTERM)
+            t0 = raw_at = time.time()
+            while time.time() - t0 < 3:
+                now = time.time()
+                if is_cooked(m):
+                    break
+                raw_at = now
+                time.sleep(0.005)
+            os.kill(pid, second)
+            time.sleep(0.05)
+            late = time.time() - raw_at > 0.4
+            out, st, cooked = signal111(m, pid, 0)
+            if LEAVE in out or not late:
+                break
+        if cooked and out.endswith(LEAVE) and out.count(LEAVE) == 1 and ended_by(st, signal.SIGTERM):
+            print(f"  PASS: SIGTERM, and {second.name} before cyim is done — main screen back, ended by the first")
+        else:
+            print(f"  FAIL: SIGTERM, and {second.name} before cyim is done: {desc(st)}, terminal cooked = {cooked}, "
+                  f"the way back written {out.count(LEAVE)} times, last output {out[-40:]!r}")
+            ok = False
+
+    # In the background the terminal is somebody else's. `behind` is a shell in
+    # small: it starts cyim in a group of its own, in the background or in front,
+    # takes the terminal back from a stopped one, sets a mode of its own, and
+    # sends what `kill %1` sends. With `few` cyim may only have the descriptors up
+    # to 3, so it cannot read /proc and does not know that it is behind.
+    def behind(front, few=False):
+        m, sl = pty.openpty()
+        rd, wr = os.pipe()
+        shell = os.fork()
+        if shell == 0:
+            os.setsid()
+            fcntl.ioctl(sl, termios.TIOCSCTTY, 0)
+            signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+            pid = os.fork()
+            if pid == 0:
+                os.setpgid(0, 0)
+                if front:
+                    os.tcsetpgrp(sl, os.getpgrp())
+                for i in (0, 1, 2):
+                    os.dup2(sl, i)
+                for s in (signal.SIGPIPE, signal.SIGHUP, signal.SIGINT, signal.SIGTERM, signal.SIGTTOU):
+                    signal.signal(s, signal.SIG_DFL)
+                os.closerange(3, 256)
+                if few:
+                    resource.setrlimit(resource.RLIMIT_NOFILE, (4, 4))
+                os.execv(CYIM, [CYIM, p111])
+            if front:
+                t0 = time.time()               # raw mode: cyim is up
+                while is_cooked(sl) and time.time() - t0 < 3:
+                    time.sleep(0.02)
+                time.sleep(0.3)
+                os.kill(pid, signal.SIGSTOP)
+            # In the background cyim stops by itself, when it asks for raw mode.
+            _, st = os.waitpid(pid, os.WUNTRACED)
+            first = os.WSTOPSIG(st) if os.WIFSTOPPED(st) else 0
+            os.tcsetpgrp(sl, os.getpgrp())
+            mode = termios.tcgetattr(sl)
+            mode[3] = (mode[3] | termios.ICANON) & ~termios.ECHO
+            termios.tcsetattr(sl, termios.TCSANOW, mode)
+            mode = termios.tcgetattr(sl)
+            time.sleep(0.2)                    # whatever cyim wrote is read by now
+            os.write(wr, b"\0")
+            os.kill(pid, signal.SIGTERM)
+            os.kill(pid, signal.SIGCONT)
+            wpid, t0 = 0, time.time()
+            while wpid == 0 and time.time() - t0 < 3:
+                wpid, st = os.waitpid(pid, os.WNOHANG | os.WUNTRACED)
+                time.sleep(0.02)
+            if wpid == 0:
+                end = "still running"
+            elif os.WIFSTOPPED(st):
+                end = f"stopped by signal {os.WSTOPSIG(st)}"
+            else:
+                end = desc(st)
+            if wpid == 0 or os.WIFSTOPPED(st):
+                os.kill(pid, 9)
+            kept = termios.tcgetattr(sl) == mode
+            os.write(wr, repr((first, end, kept)).encode())
+            os._exit(0)
+        os.close(sl)
+        os.close(wr)
+        fcntl.fcntl(m, fcntl.F_SETFL, os.O_NONBLOCK)
+        # The pty must be read all the time, or cyim blocks in its first frame.
+        ans, after = b"", b""
+        while True:
+            ready, _, _ = select.select([rd, m], [], [], 10)
+            if m in ready:
+                try:
+                    chunk = os.read(m, 65536)
+                except OSError:
+                    chunk = b""
+                if ans:
+                    after += chunk
+            if rd in ready:
+                chunk = os.read(rd, 4096)
+                if not chunk:
+                    break
+                ans += chunk
+            if not ready:
+                os.kill(shell, 9)
+                break
+        os.waitpid(shell, 0)
+        os.close(rd)
+        os.close(m)
+        return ans.lstrip(b"\0").decode(), after
+
+    for front, stop, name in ((False, signal.SIGTTOU, "started in the background"),
+                              (True, signal.SIGSTOP, "stopped, its terminal taken back")):
+        got, after = behind(front)
+        if got == repr((int(stop), "killed by signal 15", True)) and after == b"":
+            print(f"  PASS: SIGTERM ends cyim {name}; the terminal is left alone")
+        else:
+            print(f"  FAIL: SIGTERM to cyim {name}: (stopped by, end, mode kept) = {got}, output {after!r}")
+            ok = False
+    # Then it does change the terminal's mode, and must not be stopped for that.
+    got, _ = behind(True, few=True)
+    if got == repr((int(signal.SIGSTOP), "killed by signal 15", False)):
+        print("  PASS: SIGTERM ends cyim in the background without /proc")
+    else:
+        print(f"  FAIL: SIGTERM to cyim in the background without /proc: (stopped by, end, mode kept) = {got}")
+        ok = False
+
     print("=== --replace-lines / --batch-lines against a model (300 random cases) ===")
     if line_verbs_model():
         print("  PASS: every edit matched the model; every invalid one was refused untouched")
@@ -1297,7 +1729,8 @@ def main():
     for p111 in ("/tmp/cyim-esc-\x1b]0;PWNED\x07-name.txt", "/tmp/cyim-c1-smoke.txt",
                  "/tmp/cyim-del-smoke.txt", "/tmp/cyim-esc-timeout-smoke.txt",
                  "/tmp/cyim-ss3-smoke.txt",
-                 "/tmp/cyim-lsp-sigpipe-smoke.cyr", "/tmp/cyim-deadpipe-smoke.txt"):
+                 "/tmp/cyim-lsp-sigpipe-smoke.cyr", "/tmp/cyim-deadpipe-smoke.txt",
+                 "/tmp/cyim-signal-smoke.txt"):
         try:
             os.unlink(p111)
         except OSError:

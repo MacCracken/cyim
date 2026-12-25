@@ -141,8 +141,8 @@ non-LOW findings in cyim's history, from the
   i64-undersized itoa scratch; an integer parser that wrapped instead
   of rejecting.
 
-Open from that audit: **R-1a** (extended attributes and ACLs are not
-carried across the atomic save path) and
+Open from that audit at the time: **R-1a** (extended attributes and ACLs are
+not carried across the atomic save path; closed at v1.14.0) and
 [**ADR 0005**](docs/adr/0005-cyimrc-cwd-trust-boundary.md) — the policy
 question of whether `.cyimrc` should be loaded from the *current
 directory* at all. `.cyimrc` is cwd-relative, so it is the directory's
@@ -170,8 +170,8 @@ from the [1.11.0 release audit](docs/audit/2026-10-12-1.11.0-audit.md):
 - **LOW — `:e` broken on aarch64** by a raw x86_64 syscall number.
 
 Residual: the LSP server inherits cyim's blocked SIGWINCH / SIGPIPE
-through the cyim-lsp bundle's own fork + exec; the fix is upstream.
-R-1a is still open. ADR 0005 was decided at v1.9.2.
+through the cyim-lsp bundle's own fork + exec (closed at v1.14.0), and
+R-1a. ADR 0005 was decided at v1.9.2.
 
 State at v1.11.1: one LOW from the
 [1.11.1 release audit](docs/audit/2026-10-31-1.11.1-audit.md), found by
@@ -229,3 +229,19 @@ PgUp / PgDn, rxvt's `$` keys (BUG-008) and SS3 (BUG-007). Neither decoder rule
 can take a terminal reply for a key, and `--headless` never decodes SS3. One
 latent bound of the 1.8.5 shape, a line buffer sized by a bare literal, now
 uses its constant. The residuals above carry.
+
+State at v1.14.0: the [1.14.0 release audit](docs/audit/2026-12-24-1.14.0-audit.md)
+closes both residuals that the audits above carried, and fixes two more
+defects, none memory-unsafe:
+
+- **R-1a — a save dropped a file's extended attributes and ACLs.** Such a file
+  is now written in place ([ADR 0006](docs/adr/0006-atomic-save.md),
+  condition 7).
+- **The language server ran with cyim's signals blocked.** cyim-lsp 1.5.6
+  starts it with an empty mask.
+- **MEDIUM — a signal from outside left the terminal raw (BUG-010).** SIGHUP,
+  SIGINT and SIGTERM now give the terminal back first. Unsaved changes are
+  still lost.
+- **LOW — a regex search that ran out of steps counted as "no match".**
+  `--replace-all` could change part of a file and exit 0. It is now an error
+  (exit 2), and nothing is written.

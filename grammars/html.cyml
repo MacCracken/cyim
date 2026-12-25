@@ -3,7 +3,9 @@
 # Rule scheme per ADR 0005. HTML at the token level is fairly
 # small:
 #   - `<!-- … -->` block comments (4-byte / 3-byte pair).
-#   - `"…"` and `'…'` strings (attribute values).
+#   - `"…"` and `'…'` strings (attribute values). A quote opens one
+#     only after the bytes in its rule's `start_after`; any other quote
+#     is text (`It's`, `5" disk`) and comes out as punctuation.
 #   - `<` / `>` / `=` / `/` as operators (tag delimiters,
 #     attribute assignment, self-closing slash).
 #   - Tag names tokenize as plain `ident` — no keyword list,
@@ -24,8 +26,8 @@
 #
 # Embedded `<script>` and `<style>` bodies route through the
 # javascript / css grammars via compose rules (ADR 0013; see the
-# Rules section). Only the bare tags match — an attribute-bearing
-# `<script type="module">` body still tokenizes as plain HTML.
+# Rules section): the bare tags, and those whose one attribute is the
+# usual `type`. With any other attribute a body tokenizes as plain HTML.
 #
 # Known gaps (not triggered by the stand-in):
 #   - DOCTYPE declarations (`<!DOCTYPE …>`). The stand-in
@@ -34,6 +36,12 @@
 #     holds; theme can re-pair.
 #   - Conditional comments (`<!--[if IE]>…<![endif]-->`,
 #     IE-specific). Not in the stand-in.
+#   - Text that quotes a phrase (`say "hi"`): the quotes after a blank
+#     or `([{,:` are read as a string. A quote in text that opens there
+#     and has no partner (`the "word</p>`) runs to the next one.
+#   - A single quote opens a string only right after `=`, `(`, `[` or
+#     `,`: `a = 'x'`, and `f(a, 'x')` in a `<script>` body no compose
+#     rule takes, are punctuation and words.
 #   - Numeric character references (`&#8212;`). Tokenize as
 #     `&` op + `#` op + number + `;` punct. Coverage holds.
 
@@ -84,7 +92,18 @@ operators = [
 
 punctuation = [
     "(", ")", "[", "]", "{", "}",
+    # A quote in text (`It's`, `5" disk`) is an ordinary character. Its
+    # partner must not open a string either, so one that would — after a
+    # byte of `start_after` — is one token with that byte: quoted dialogue
+    # (`<p>"Well," he said`) and a lone character in quotes
+    # (`<span>'='</span>`, `<td>", "</td>`). Not `","`, `":"` and `": "`:
+    # in a script or JSON body they stand between two strings, and one
+    # string not read (`x?"a":"b"`, `{"a\"b":"c"}`) would cost all after it.
+    ",\" \"", ",\" ", ",' '", ",' ",
     ";", ",", ":", ".",
+    "\" \"", "\", \"",
+    "\"=\"", "\"(\"", "\"[\"", "\"{\"", "\"",
+    "'='", "'('", "'['", "','", "'",
 ]
 
 
@@ -102,19 +121,12 @@ punctuation = [
 # render `<style>` as a multi-token shape can post-process by
 # token text.
 #
-# Note: this matches the literal `<style>` / `<script>`
-# strings without attributes. A real HTML page often has
-# `<script type="module">` etc.; the compose rule's start is
-# a fixed prefix, so attribute-bearing forms fall back to
-# normal HTML tokenization (the body is structural, not
-# routed).
-#
-# Any fix here must NOT be "regex-y": the design spec rules regex
-# out of grammar files deliberately (§Rule types — "regex in
-# grammar files leads to performance cliffs and grammar authors
-# debugging regex engines"). The shape that fits the existing
-# machinery is a prefix-plus-scan-to-`>` compose start, not a
-# pattern language. Documented limitation until then.
+# A start is matched literally, so each spelling of a tag is a rule of its
+# own. The six with a `type` below are the ones real pages use; with any
+# other attribute (`<script id="x">`, `<style media="print">`) the body is
+# scanned by this grammar. Matching attributes in general would take a
+# prefix-plus-scan-to-`>` start, not a pattern language: the design spec
+# rules regex out of grammar files (§Rule types).
 [[rules]]
 match = "compose"
 start = "<style>"
@@ -129,6 +141,48 @@ end = "</script>"
 inner = "javascript"
 
 
+[[rules]]
+match = "compose"
+start = "<script type=\"text/javascript\">"
+end = "</script>"
+inner = "javascript"
+
+
+[[rules]]
+match = "compose"
+start = "<script type=\"module\">"
+end = "</script>"
+inner = "javascript"
+
+
+[[rules]]
+match = "compose"
+start = "<style type=\"text/css\">"
+end = "</style>"
+inner = "css"
+
+
+[[rules]]
+match = "compose"
+start = "<script type='text/javascript'>"
+end = "</script>"
+inner = "javascript"
+
+
+[[rules]]
+match = "compose"
+start = "<script type='module'>"
+end = "</script>"
+inner = "javascript"
+
+
+[[rules]]
+match = "compose"
+start = "<style type='text/css'>"
+end = "</style>"
+inner = "css"
+
+
 # `<!-- … -->` block comment. 4-byte start, 3-byte end —
 # multi-byte pair shape, no scanner code needed.
 [[rules]]
@@ -138,10 +192,17 @@ start = "<!--"
 end = "-->"
 
 
+# Attribute values — and nothing in running text, where an apostrophe or
+# an inch mark would swallow the tags up to the next quote. The double
+# quote also opens after a blank (`a = "x"`, `<!DOCTYPE html PUBLIC "…">`)
+# and after the bytes that precede one in the script and JSON bodies this
+# grammar reads itself. The single quote does not open after a blank:
+# text such as `rock 'n' roll` and `&'a T: 'static` has it there.
 [[rules]]
 kind = "string"
 match = "pair"
 start = "\""
+start_after = "= \t\r\n([{,:"
 end = "\""
 
 
@@ -149,4 +210,5 @@ end = "\""
 kind = "string"
 match = "pair"
 start = "'"
+start_after = "=([,"
 end = "'"

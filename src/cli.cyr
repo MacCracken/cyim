@@ -37,7 +37,8 @@
 #   0 — success (or, for --grep, ≥1 match)
 #   1 — save failed (--write/--replace[-all]/--batch) | no match (--grep)
 #   2 — bad CLI args (missing OLD/NEW/FILE/PATTERN, empty OLD/PATTERN,
-#       malformed --expect-N value, malformed --batch stdin)
+#       malformed --expect-N value, malformed --batch stdin), or a regex
+#       that does not compile or whose search gave up
 #   3 — file not found
 #   4 — OLD not found in FILE (--replace[-all]/--batch; suppressed
 #       on --replace[-all] when --expect-N=0 explicitly asserts the
@@ -69,14 +70,16 @@ var REPLACE_ALL          = 1;
 #
 # Two flat heap structs keep the dispatch / option surfaces separate:
 #
-#   Matcher (24 B):
+#   Matcher (40 B):
 #     +0   kind            0=literal, 1=regex
-#     +8   needle / nfa    literal: NUL-term ptr; regex: regex_compile handle
-#     +16  needle_len      literal: byte count; regex: 0
+#     +8   needle / nfa    literal: NUL-term ptr; regex: the engine's handle
+#     +16  nlen / flavor   literal: byte count; regex: FLAVOR_*
+#     +24  plen            regex: pattern length (for fuzzy's match span)
+#     +32  max_edits       fuzzy: the edit distance it was compiled with
 #
 #   RegexOpts (24 B):
-#     +0   flavor_id       FLAVOR_ERE today; future: BRE/RE2/PCRE/fuzzy/vim
-#     +8   reserved_flags  future bit field (icase, multiline, dotall, ungreedy)
+#     +0   flavor_id       FLAVOR_*
+#     +8   fuzzy_edits     fuzzy: --fuzzy-edits + 1, or 0 when not given
 #     +16  reserved_aux    future ptr (kv pairs, named-flavor data)
 #
 # Why two structs: Matcher abstracts the per-call dispatch; RegexOpts
@@ -91,22 +94,18 @@ var MATCHER_REGEX   = 1;
 # cmdline" — distinct from any real flavor_id (>= 0) so the parser
 # code reads cleanly.
 #
-# v1.2.0: ERE only (cyrius stdlib `lib/regex.cyr` Pike NFA).
-# v1.3.0: BRE / RE2 / PCRE / VIM (niyama 1.0.1 vendored stdlib at
-#   cyrius 5.9.0; all four engines expose the full
-#   `<engine>_compile` / `_search_at` / `_group_end` ABI cyim's
-#   hot path requires).
-# v1.3.1 (planned): FUZZY. Deferred because niyama_fuzzy lacks
-#   `_search_at` (per niyama 1.0 state.md "v1.0 known asymmetries")
-#   so iteration over multiple matches needs a wrapper layer or
-#   per-verb gating. Reserved here so the parser can recognize
-#   "fuzzy" and emit a "v1.3.1" diagnostic instead of the generic
-#   unknown-flavor message.
+# ERE is the cyrius stdlib's `lib/regex.cyr`. BRE, RE2, PCRE, VIM and FUZZY
+# are niyama's engines (`lib/niyama.cyr`), whose `<engine>_compile` /
+# `_search_at` / `_group_end` the hot path calls. FUZZY has neither of the
+# last two: `_re_search_at` and `_fuzzy_span_end` stand in for them.
 #
-# Caveats surfaced in --help (not enforced in cyim — engine-side):
-#   - Backreferences (`\1`-style) deferred per niyama's long-term  (roadmap.md § Deferred in-source notes)
-#     security-against-misuse plan; unsupported in every flavor.
-#     Engine-side, not cyim's.
+# What the engines differ in, as --help says it:
+#   - Backreferences: `\1` to `\9` in a pattern match again what that group
+#     matched, in bre (`\(ab\)\1`, since the cyrius 6.7.24 pin) and in pcre
+#     (`(ab)\1`). re2 and vim refuse such a pattern, ere reads `\1` as the
+#     digit 1, and fuzzy has no groups. NEW is literal text in every flavor.
+#   - A pattern with a backreference in bre, and every pattern in pcre, is
+#     searched by backtracking, which can give up: see `_re_gave_up`.
 #   - vim mode-aware syntax (`\v` / `\V` / `\m` / `\M`) compiles
 #     via niyama_vim_compile; default is "magic" (vim's `\m`).
 var FLAVOR_LITERAL = 0;
@@ -119,8 +118,7 @@ var FLAVOR_FUZZY   = 6;
 
 # Resolve a flavor name to its FLAVOR_* id. Unknown flavor returns
 # FLAVOR_LITERAL — the parser turns that into exit-2 with the
-# supported-flavor list. FLAVOR_FUZZY recognized but parsers reject
-# it with a "v1.3.1" diagnostic until the iteration wrapper lands.
+# supported-flavor list.
 fn _regex_flavor_id(name) {
     if (streq(name, "ere")   == 1) { return FLAVOR_ERE;   }
     if (streq(name, "bre")   == 1) { return FLAVOR_BRE;   }
@@ -131,11 +129,47 @@ fn _regex_flavor_id(name) {
     return FLAVOR_LITERAL;
 }
 
+# How many steps a backtracking search may take before it gives up: a million,
+# as niyama has it, and RE_STEPS_PER_BYTE more for each byte of the text. One
+# search covers the whole file on the replace verbs, and an ordinary pattern
+# takes 2 to 13 steps on each byte it passes, so a million alone ends near the
+# 300th kilobyte: through 1.13.2 `--replace --regex=pcre` answered "OLD not
+# found" for text further on than that.
+var RE_STEPS_MIN      = 1000000;
+var RE_STEPS_PER_BYTE = 128;
+# The limit the last search ran under.
+var _re_steps = 0;
+
+fn _re_set_steps(n) {
+    _re_steps = RE_STEPS_MIN + n * RE_STEPS_PER_BYTE;
+    niyama_bre_set_step_limit(_re_steps);
+    niyama_pcre_set_step_limit(_re_steps);
+    return 0;
+}
+
+# Did the search that just answered -1 give up instead of finding nothing?
+# 1 = it ran out of steps or of room to backtrack in, so the text may still
+# hold a match and the caller must not report "not found".
+#
+# pcre reports only the second through its last_error; its step count tells
+# the first. ere, re2, vim and fuzzy never give up.
+fn _re_gave_up(flavor) {
+    if (flavor == FLAVOR_BRE) {
+        if (niyama_bre_last_error() != BRE_E_OK) { return 1; }
+    }
+    if (flavor == FLAVOR_PCRE) {
+        if (niyama_pcre_last_error() != PCRE_E_OK)     { return 1; }
+        if (niyama_pcre_last_step_count() > _re_steps) { return 1; }
+    }
+    return 0;
+}
+
 # Per-flavor dispatch wrappers. Single source of truth so flavor
 # additions touch ONE site (here) instead of every hot-path call.
 # Returns -1 on unknown flavor (defensive — the parser already
 # rejects FLAVOR_LITERAL paths before reaching these).
 fn _re_search_at(flavor, nfa, s, slen, from) {
+    _re_set_steps(slen);
     if (flavor == FLAVOR_ERE)  { return regex_search_at(nfa, s, slen, from); }
     if (flavor == FLAVOR_BRE)  { return niyama_bre_search_at(nfa, s, slen, from); }
     if (flavor == FLAVOR_RE2)  { return niyama_re2_search_at(nfa, s, slen, from); }
@@ -156,6 +190,7 @@ fn _re_search_at(flavor, nfa, s, slen, from) {
 }
 
 fn _re_search(flavor, nfa, s) {
+    _re_set_steps(strlen(s));
     if (flavor == FLAVOR_ERE)   { return regex_search(nfa, s); }
     if (flavor == FLAVOR_BRE)   { return niyama_bre_search(nfa, s); }
     if (flavor == FLAVOR_RE2)   { return niyama_re2_search(nfa, s); }
@@ -400,7 +435,7 @@ fn _matcher_buf_to_cstr(b, len_out) {
 # run_replace's --expect-N pre-substitution count assertion and the
 # REPLACE_FIRST_UNIQUE uniqueness check. Literal path delegates to
 # the existing _cli_count_matches; regex path materializes once and
-# walks regex_search_at.
+# walks regex_search_at. Returns -1 when a search gave up (`_re_gave_up`).
 fn _cli_count_matches_m(b, m) {
     if (_matcher_kind(m) == MATCHER_LITERAL) {
         return _cli_count_matches(b, _matcher_needle(m));
@@ -422,6 +457,7 @@ fn _cli_count_matches_m(b, m) {
         if (go == 1) {
             var hit = _re_search_at(flavor, nfa, s, slen, from);
             if (hit < 0) {
+                if (_re_gave_up(flavor) == 1) { return 0 - 1; }
                 go = 0;
             } else {
                 count = count + 1;
@@ -453,6 +489,9 @@ fn _cli_count_matches_m(b, m) {
 # recovery (was: `hit + plen` approximation in v1.3.1). `max_edits`
 # is the engine's k from compile time; threaded here because the
 # span search needs it as the candidate-length window bound.
+#
+# Only for text `_cli_count_matches_m` has counted: it makes the same
+# searches, so none of these can be the one that gives up.
 fn _cli_substitute_regex(src, flavor, nfa, plen, max_edits, new, mode) {
     var nlen = strlen(new);
     var len_slot[8];
@@ -906,7 +945,9 @@ fn _cli_print_grep_line(b, file_path, fp_len, arr, lineno, is_match, chunk, chun
 #   and a prior file already emitted. _cli_grep_one sets *emitted_inout
 #   = 1 the first time it emits anything itself.
 #
-# Returns: 1 if any line matched, 0 if none, -1 on alloc failure.
+# Returns: 1 if any line matched, 0 if none, -1 on alloc failure, -2 when the
+# search of a line gave up. That line is named on stderr, and the ones after it
+# are not searched: exit 2, like a pattern that does not compile.
 fn _cli_grep_one(b, file_path, m, context_n, emitted_inout) {
     var fp_len = strlen(file_path);
     var L_slot[8];
@@ -973,6 +1014,10 @@ fn _cli_grep_one(b, file_path, m, context_n, emitted_inout) {
                 }
                 store8(line_buf + line_len, 0);
                 if (_re_search(flavor, nfa, line_buf) >= 0) { hit = 1; }
+                elif (_re_gave_up(flavor) == 1) {
+                    _cli_err_gave_up(file_path, k);
+                    return 0 - 2;
+                }
             }
         }
         if (hit == 1) {
@@ -1100,7 +1145,8 @@ fn run_replace_files(old_file, new_file, file_path, mode, wc_mode, expect_n, reg
 # also emit N lines before+after each match as `FILE-N-LINE`, with
 # `--` separators between non-adjacent groups (grep -C N shape).
 # Matches grep(1) exit conventions: 0 if any match, 1 if none, 2 on
-# usage error, 3 if FILE is missing.
+# usage error or when the regex search of a line gave up, 3 if FILE is
+# missing.
 fn run_grep(pattern, file_path, context_n, regex_flavor, fuzzy_edits) {
     if (pattern == 0)   { syscall(1, 2, "cyim --grep: missing PATTERN\n", 29); return 2; }
     if (file_path == 0) { syscall(1, 2, "cyim --grep: missing FILE\n",    26); return 2; }
@@ -1134,6 +1180,7 @@ fn run_grep(pattern, file_path, context_n, regex_flavor, fuzzy_edits) {
     var emitted[8];
     store64(&emitted, 0);
     var rc = _cli_grep_one(b, file_path, m, context_n, &emitted);
+    if (rc == 0 - 2) { return 2; }
     if (rc < 0) {
         syscall(1, 2, "cyim --grep: alloc failed\n", 26);
         return 1;
@@ -1150,8 +1197,9 @@ fn run_grep(pattern, file_path, context_n, regex_flavor, fuzzy_edits) {
 # files (matches `grep -n -C N` cross-file behavior).
 #
 # Exit codes: 0 = at least one match across all files, 1 = no matches
-# in any file, 2 = bad args, 3 = first missing FILE (early-exit so the
-# caller learns about typos before partial output diverges).
+# in any file, 2 = bad args or a regex search that gave up, 3 = first
+# missing FILE (early-exit so the caller learns about typos before partial
+# output diverges).
 fn run_grepfiles(pattern, files_arr, file_count, context_n, regex_flavor, fuzzy_edits) {
     if (pattern == 0) {
         syscall(1, 2, "cyim --grepfiles: missing PATTERN\n", 34);
@@ -1197,6 +1245,7 @@ fn run_grepfiles(pattern, files_arr, file_count, context_n, regex_flavor, fuzzy_
             return 3;
         }
         var rc = _cli_grep_one(b, fp, m, context_n, &emitted);
+        if (rc == 0 - 2) { return 2; }
         if (rc < 0) {
             syscall(1, 2, "cyim --grepfiles: alloc failed\n", 31);
             return 1;
@@ -1242,6 +1291,18 @@ fn _cli_msg_str(m, pos, str) { return _cli_msg_put(m, pos, str, strlen(str)); }
 fn _cli_msg_dec(m, pos, v) {
     if (CLI_MSG_CAP - pos < 20) { return pos; }
     return _buf_append_dec(m, pos, v);
+}
+
+# Say on stderr that the regex search of line `lineno` of `file_path` gave up.
+fn _cli_err_gave_up(file_path, lineno) {
+    var msg[512];                       # must equal CLI_MSG_CAP
+    var p = _cli_msg_str(&msg, 0, "cyim: regex search gave up (too much backtracking) at line ");
+    p = _cli_msg_dec(&msg, p, lineno);
+    p = _cli_msg_str(&msg, p, " of ");
+    p = _cli_msg_str(&msg, p, file_path);
+    p = _cli_msg_str(&msg, p, "\n");
+    syscall(1, 2, &msg, p);
+    return 0;
 }
 
 # Start a failure that names item `k` of `n`: `<head>K/N: `, where `head` is
@@ -1583,6 +1644,12 @@ fn run_replace(old_str, new_str, file_path, mode, wc_mode, expect_n, regex_flavo
 
     var count = _cli_count_matches_m(b, m);
     var msg[512];                       # must equal CLI_MSG_CAP
+    if (count < 0) {
+        var gp = _cli_msg_str(&msg, 0, "cyim --replace: regex search gave up (too much backtracking); ");
+        gp = _cli_msg_str(&msg, gp, "FILE not changed\n");
+        syscall(1, 2, &msg, gp);
+        return 2;
+    }
 
     # --expect-N comes first: an explicit count assertion is the
     # strongest contract the caller can express, and a mismatch is a
@@ -1611,8 +1678,8 @@ fn run_replace(old_str, new_str, file_path, mode, wc_mode, expect_n, regex_flavo
             return 0;
         }
         # A literal NEW already in place reads as "already applied?", which
-        # calls for the opposite response to a mistyped anchor (1.12.0). A
-        # regex NEW can hold group references, so it is not searched for.
+        # calls for the opposite response to a mistyped anchor (1.12.0). Not
+        # looked for under --regex=.
         var np = _cli_msg_str(&msg, 0, "cyim --replace: OLD not found in FILE");
         if (regex_flavor == FLAVOR_LITERAL) {
             if (_cli_looks_applied(b, new_str, mode) == 1) {

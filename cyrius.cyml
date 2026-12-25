@@ -5,17 +5,17 @@ description = "Sovereign Cyrius-native text editor — VIM-inspired, zero attack
 license = "GPL-3.0-only"
 repository = "https://github.com/MacCracken/cyim"
 language = "cyrius"
-cyrius = "6.7.18"
+cyrius = "6.7.24"
 
 [build]
 entry = "src/main.cyr"
 test = "src/test.cyr"
-output = "cyim"
+output = "build/cyim"
 
 [deps]
-# lib/ is generated output: rebuild it with `rm -rf lib/ && cyrius deps`.
-# The unicode/* leaves serve niyama, which src/main.cyr includes explicitly
-# (`include "lib/niyama.cyr"`, resolved from the pinned snapshot).
+# lib/ and cyrius.lock are generated output: rebuild them with
+# `rm -rf lib/ cyrius.lock && cyrius deps`. The lock file has to go too when a
+# tag moves, because `cyrius deps` keeps the commits it finds in it.
 stdlib = [
     "syscalls",
     "alloc",
@@ -30,29 +30,23 @@ stdlib = [
     "assert",
     "bench",
     "regex",
-    "unicode/_decode",
-    "unicode/categories",
-    "unicode/_categories_data",
-    "unicode/casefold",
-    "unicode/_casefold_data",
-    "unicode/normalize",
-    "unicode/_normalize_data",
+    "niyama",
 ]
 
 # Syntax-highlighting tokenizer. grammars/ is re-synced from this tag.
 [deps.vyakarana]
 git = "https://github.com/MacCracken/vyakarana.git"
-tag = "2.10.0"
+tag = "2.10.2"
 modules = ["dist/vyakarana.cyr"]
 
 # LSP client; its hooks are registered in src/plugins/lsp_glue.cyr.
 [deps.cyim-lsp]
 git = "https://github.com/MacCracken/cyim-lsp.git"
-tag = "1.5.5"
+tag = "1.5.6"
 modules = ["dist/cyim-lsp.cyr"]
 
 # TTY primitives: termios, alt screen, SGR, winsize, signalfd, sanitizer.
 [deps.darshana]
 git = "https://github.com/MacCracken/darshana.git"
-tag = "1.7.0"
+tag = "1.8.1"
 modules = ["dist/darshana.cyr"]

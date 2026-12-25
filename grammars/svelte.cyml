@@ -38,6 +38,10 @@
 #     **class directives** `class:active`, **action
 #     directives** `use:action`. All tokenize as ident + `:`
 #     + ident.
+#   - **Quotes in text**: one after a blank or `=([{,:+|&<` opens a string,
+#     so `rock 'n' roll` holds one, and a quote there with no partner
+#     (`'tis`) runs to the next. After `?` and `!` none opens — text
+#     ends there (`"Why?" he`) — so an unspaced `ok?'a':b` has none.
 #   - **Attribute-bearing block tags** like
 #     `<script lang="ts">`, `<style lang="scss">`. Same
 #     literal-prefix limitation as Vue / HTML; documented in
@@ -83,7 +87,12 @@ operators = [
 
 punctuation = [
     "(", ")", "[", "]", "{", "}",
+    # The end of quoted dialogue (`<p>"Well," he said`): that quote would
+    # open a string after its comma.
+    ",\" \"", ",\" ",
     ";", ",", ":", ".",
+    # A quote in text (`Don't`, `5" disk`) is an ordinary character.
+    "\"", "'",
 ]
 
 
@@ -116,10 +125,14 @@ start = "<!--"
 end = "-->"
 
 
+# Attribute values and the strings of template expressions
+# (`{ok ? 'a' : 'b'}`). A quote right after a word or a digit is text —
+# `Don't`, `5" disk` — and must not swallow the blocks after it.
 [[rules]]
 kind = "string"
 match = "pair"
 start = "\""
+start_after = "= \t\r\n([{,:+|&<"
 end = "\""
 
 
@@ -127,4 +140,5 @@ end = "\""
 kind = "string"
 match = "pair"
 start = "'"
+start_after = "= \t\r\n([{,:+|&<"
 end = "'"

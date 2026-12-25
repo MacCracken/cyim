@@ -1,55 +1,42 @@
 # ocaml — OCaml tokenizer grammar
 #
-# Rule scheme per ADR 0005. OCaml's surface differs from the
-# C-family on several axes:
-#   - `(* … *)` block comments. Nestable per spec; the pair-rule
-#     scanner closes at the first `*)`, so after a nested comment
-#     the rest of the outer one tokenizes as code — known gap.
-#   - No line comments. `//` and `#` are not comment markers.
-#   - `'a` type variables AND `'c'` char literals share the same
-#     opening byte. The char_literal helper's lifetime-preservation
-#     logic ([ADR 0010](../docs/adr/0010-char-literal-default.md))
-#     handles the disambiguation: `'a` (no closing `'` at offset
-#     2) falls through to operator + ident; `'a'` matches the
-#     char-literal shape.
-#   - Rich operator surface: `|>` (pipe), `<-` (mutable assign),
-#     `:=` (ref assign), `->` (function arrow), `::` (list cons),
-#     `;;` (toplevel terminator), `[|…|]` (array literal), `**`
-#     (power). `::` / `;;` are operators since 2.5.2.
+# Rule scheme per ADR 0005. Stand-in corpus (ADR 0006):
+# tests/corpus/concept.ml — vidya ships no OCaml sample.
 #
-# Stand-in corpus per [ADR 0006](../docs/adr/0006-standin-corpus-policy.md):
-# vidya doesn't ship an OCaml reference sample yet. The local
-# `tests/corpus/concept.ml` mirrors the lexer+parser theme used
-# elsewhere, exercising algebraic data types (`type expr = | Num
-# | Unary | BinOp`), pattern matching with guards, mutable
-# references, and the OCaml keyword set. Replace with a vidya
-# snapshot when one ships.
+#   - `(* … *)` block comments; OCaml has no line comments.
+#   - `'` continues an identifier (`x'`, `f'`). Elsewhere it is a character
+#     literal when one closes in place (`'a'`, `'\n'`; ADR 0010) and an
+#     operator before a type variable (`'a`).
+#   - Quoted strings `{|…|}` are one string, with no escapes.
+#   - Numbers take `_`, a trailing dot (`1.`) and the suffixes `l`, `L`,
+#     `n`. A polymorphic variant is `` ` `` + ident.
 #
-# Known gaps (not triggered by the stand-in):
-#   - Quoted strings `{|…|}` and `{tag|…|tag}`. Not in the
-#     stand-in. A tagged closer, the shape ADR 0030's inline
-#     heredoc rule gives C++ `R"d(…)d"`; not declared here.
-#   - `1_000_000` and floats (`1.5`, `1e5`) are one number since
-#     2.7.0 (ADR 0026); the trailing-dot `1.` and `10L` since 2.9.7.
+# Known limits:
+#   - Comments nest in OCaml; here the first `*)` closes them, one inside
+#     a string in the comment too.
+#   - A tagged quoted string (`{id|…|id}`) is read as code: the rule that
+#     could take it (ADR 0030) allows any byte in the tag, so it would open
+#     at `{f=function|A->1}` too.
 
 [grammar]
 name = "ocaml"
 extensions = [".ml", ".mli"]
+shebangs = ["ocaml", "ocamlrun"]
 
 [defaults]
-shebang = false
+shebang = true
 whitespace = true
 
 ident_start = "A-Za-z_"
-ident_cont  = "A-Za-z0-9_"
+ident_cont  = "A-Za-z0-9_'"
 
 number_decimal = true
 number_0x      = true
 number_0b      = true
 number_0o      = true
 number_float   = true      # `1.5`, `1e5`, `2.5e-3` as one number (ADR 0026)
-number_trail_dot = true   # `1.`, `1.e5`; `1..2` and `1.max` stay split (2.9.7)
-# Type suffixes join the literal: int32 `1l`, int64 `1L`, nativeint `1n` (2.9.7).
+number_trail_dot = true   # `1.`, `1.e5`; `1..2` and `1.max` stay split
+# Type suffixes join the literal: int32 `1l`, int64 `1L`, nativeint `1n`.
 number_suffixes = ["l", "L", "n"]
 number_separator = "_"    # `1_000` (ADR 0026)
 
@@ -57,17 +44,11 @@ special_vars = false
 unicode_ident = true
 char_literal  = true
 
-# Operators in longest-match order. OCaml-specific: `|>` (pipe),
-# `<-` (mutable record-field assignment), `:=` (ref assignment),
-# `->` (function arrow), `::` (list cons), `;;` (toplevel
-# terminator), `**` (power),
-# `@@` (function application without precedence), `@` (list
-# concat). `<>` is structural inequality (not equal).
+# Operators in longest-match order.
 operators = [
-    # `::` (list cons) and `;;` (toplevel terminator) are core
-    # OCaml; through 2.5.1 neither was listed and both split into
-    # two punctuation bytes (2.5.2 audit P3-a).
-    "::", ";;",
+    "::", ";;", "[|", "|]", ":>", "..",
+    # Float arithmetic.
+    "+.", "-.", "*.", "/.",
     "<<=", ">>=",
     "<<", ">>",
     "&&", "||",
@@ -78,22 +59,13 @@ operators = [
     "!", "~", "&", "|", "^",
     "<", ">",
     "?", "@", "#",
-    # `'` is the type-variable prefix (`'a`, `'b`, `'_weak`).
-    # The char_literal helper yields when there's no closing
-    # quote at the right offset, so the leading `'` falls
-    # through here as a 1-byte operator and the body
-    # tokenizes as a regular ident on the next iteration —
-    # same fall-through pattern as Rust lifetimes (ADR 0010).
+    # The type-variable prefix (`'a`, `'_weak`).
     "'",
-    # Backtick opens a polymorphic-variant tag (`` `Foo ``). `$`
-    # is a legal OCaml operator character — user-defined operators
-    # may be built from any of `! $ % & * + - . / : < = > ? @ ^ | ~`.
+    # Backtick opens a polymorphic-variant tag (`` `Foo ``); `$` may be
+    # part of a user-defined operator.
     "`", "$",
 ]
 
-# Punctuation. `;` is statement separator; `;;` (toplevel
-# terminator) and `::` (list cons) match as 2-byte operators
-# above, which run before punctuation.
 punctuation = [
     "(", ")", "{", "}", "[", "]",
     ";", ",", ":", ".",
@@ -102,14 +74,20 @@ punctuation = [
 
 # ── Rules ──────────────────────────────────────────────────────────
 
-# `(* … *)` block comments. Non-nestable in this implementation;
-# the spec allows nesting but the pair-rule scanner closes at the
-# first `*)` (see grammar header).
+# `(* … *)` block comments.
 [[rules]]
 kind = "comment"
 match = "pair"
 start = "(*"
 end = "*)"
+
+
+# Quoted string.
+[[rules]]
+kind = "string"
+match = "pair"
+start = "{|"
+end = "|}"
 
 
 [[rules]]
@@ -130,7 +108,7 @@ words = [
     # Type-related
     "type", "of", "and",
     # Declaration heads
-    "let", "rec", "in", "fun", "function",
+    "let", "rec", "nonrec", "in", "fun", "function",
     # Pattern matching / control flow
     "match", "with", "when",
     "if", "then", "else",
@@ -141,7 +119,7 @@ words = [
     "true", "false",
     "as", "or", "not",
     # Object-oriented
-    "class", "object", "method", "inherit",
+    "class", "object", "new", "method", "inherit",
     "initializer", "val", "mutable", "private",
     "virtual", "constraint",
     # Misc

@@ -26,6 +26,8 @@
 # grammar with `@`-as-variable and adjusted at-rule keywords.
 #
 # Known gaps (not triggered by the stand-in):
+#   - A `//` comment glued to the letter or digit before it and to its
+#     own text (`10px//note`) is code, as `//` in an unquoted URL is.
 #   - Floats are number + unit since 2.7.0, as in css.cyml.
 
 [grammar]
@@ -75,8 +77,9 @@ operators = [
     # `%` is both a placeholder-selector sigil (`%btn`, `@extend
     # %btn`) and the percent unit (`width: 50%`). `\` escapes a
     # character in an identifier or selector (`.w-1\/2`).
-    # The `%` unit fix landed in css at 2.1.1; scss was missed.
-    "%", "\\",
+    # `\'` and `\"` are one token, so an escaped quote does not open
+    # a string.
+    "\\'", "\\\"", "%", "\\",
 ]
 
 punctuation = [
@@ -87,11 +90,21 @@ punctuation = [
 
 # ── Rules ──────────────────────────────────────────────────────────
 
-# `//` line comment (SCSS-only, NOT in CSS proper).
+# `//` line comment (SCSS-only, NOT in CSS proper). Not after the bytes
+# that precede it in an unquoted URL — `url(//x.com/a)`, `url(http://x)`,
+# base64 data — unless a blank follows, which no such URL holds.
 [[rules]]
 kind = "comment"
 match = "line"
 start = "//"
+start_after = " \t\n\r;{},)%\"']"
+
+
+[[rules]]
+kind = "comment"
+match = "line"
+start = "//"
+followed_by = " \t"
 
 
 [[rules]]
@@ -139,6 +152,9 @@ words = [
     # Common values
     "from", "to",
     "important", "inherit", "initial", "unset", "revert",
+    # Variable flags (`$a: 1 !default;`). A word is a keyword wherever it
+    # stands, so the value in `cursor: default` is one too.
+    "default", "global",
     # SCSS pseudo-keywords (control-flow words)
     "in", "through", "not", "and", "or",
     "true", "false", "null",

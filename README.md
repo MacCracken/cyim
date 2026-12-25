@@ -11,7 +11,7 @@ Part of the [AGNOS](https://github.com/MacCracken/agnosticos) library
 for humanity. Consumers:
 
 - **`agnoshi`** — the AI shell
-- **`aethersafha`** — the Wayland compositor
+- **`aethersafha`** — the desktop compositor
 - **`daimon`-orchestrated agents** — AI assistants (Claude-style and
   AGNOS-native agents alike) editing through cyim. The same modal
   surface humans use, agents drive programmatically. The edit loop
@@ -20,7 +20,7 @@ for humanity. Consumers:
 
 ## Status
 
-**1.13.0 — released.** The 1.x series shipped:
+**1.14.0.** The 1.x series shipped:
 
 - **v1.0** (2026-04-25) — M0–M7 landed: gap-buffer + raw-mode TTY,
   modal dispatch, vyakarana syntax highlighting, multi-buffer +
@@ -118,9 +118,14 @@ for humanity. Consumers:
   `Ctrl-y` / `Ctrl-d` / `Ctrl-u` / `Ctrl-f` / `Ctrl-b` and PgUp / PgDn
   scroll. F1–F4 (SS3) and rxvt's Shift keys no longer leak into the buffer.
 - **v1.13.2** — cyim-lsp `1.5.5`, its move to cyrius 6.7.18. No source change.
+- **v1.14.0** — cyrius `6.7.24`, vyakarana `2.10.2`, cyim-lsp `1.5.6`,
+  darshana `1.8.1`. A signal from outside (SIGTERM, SIGHUP, SIGINT) gives the
+  terminal back before it ends cyim, a save keeps a file's extended attributes
+  and ACLs, `--regex=bre` has GNU's operators and backreferences, and a regex
+  search that gives up is an error instead of "not found".
 
-Current pins: cyrius `6.7.18`, vyakarana `2.10.0`, cyim-lsp `1.5.5`,
-darshana `1.7.0`.
+Current pins: cyrius `6.7.24`, vyakarana `2.10.2`, cyim-lsp `1.5.6`,
+darshana `1.8.1`.
 
 Live state in [`docs/development/state.md`](docs/development/state.md);
 sequencing + deferred LSP polish in
@@ -137,9 +142,10 @@ A name in the tradition, written in the language of the library.
 cyrius deps                              # resolve deps (vyakarana, cyim-lsp, darshana)
 cyrius build src/main.cyr build/cyim     # compile
 CYRIUS_DCE=1 cyrius build ...            # dead-code-eliminated release build
-cyrius tests                             # 21 .tcyr suites (1226 assertions)
-cyrius fuzz                              # 4 .fcyr harnesses
-sh tests/cli_smoke.sh                    # 128 agent-CLI assertions
+cyrius test                              # the .tcyr suites (counts: docs/development/state.md)
+cyrius fuzz                              # the .fcyr harnesses
+sh tests/cli_smoke.sh                    # the agent CLI, end to end
+python3 tests/integration_smoke.py       # the editor on a PTY
 cyrius smoke                             # tests/smcyr/lsp_fold.smcyr (real cyrius-lsp)
 cyrius bench tests/perf.bcyr             # gap-buffer / search / render / highlight perf
 cyrius lint src/*.cyr                    # static checks
@@ -172,7 +178,7 @@ Daily-driver bindings (full reference: [`docs/guides/keymap.md`](docs/guides/key
 
 ## LSP integration
 
-cyim ships [cyim-lsp 1.5.0](https://github.com/MacCracken/cyim-lsp) folded
+cyim ships [cyim-lsp](https://github.com/MacCracken/cyim-lsp) folded
 in via the sandhi pattern. With `cyrius-lsp` on PATH (the cyrius toolchain installs
 it at `~/.cyrius/bin/cyrius-lsp`), opening a `.cyr` file lazily spawns the server
 and surfaces:
@@ -243,7 +249,7 @@ Exit codes (verb-disambiguated where noted):
 |------|---------|
 | 0 | Success (or, for `--grep[files]`, ≥1 match) |
 | 1 | Save failed (`--write`/`--replace`) \| no match (`--grep[files]`) \| `--dry-run`: no change |
-| 2 | Bad CLI args |
+| 2 | Bad CLI args \| a regex search gave up (`--regex=`, since 1.14.0) |
 | 3 | File not found, or not readable as a file (a directory, a read error) |
 | 4 | OLD not found in FILE (`--replace[-all]`) \| line range past the end (`--replace-lines`, `--batch-lines`) |
 | 5 | OLD non-unique under `--replace` |

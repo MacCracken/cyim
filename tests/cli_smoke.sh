@@ -1408,5 +1408,93 @@ assert_rc '--grep normally' 0 $rc
 assert_err_has '--grep normally prints FILE:N:LINE' "$OUTF:1:alpha" "$out"
 rm -f "$OUTF"
 
+# ── 1.14.0: GNU BRE, backreferences, and a search that gives up ─────────
+# bre is GNU's since the cyrius 6.7.24 pin, so GNU grep is the judge: the same
+# lines, for each construct that is new. Through 1.13.2 `\+`, `\?` and `\|`
+# were literal text there, and a backreference was refused.
+RXF=/tmp/cyim-cli-smoke-rx.txt
+printf 'abab x\nabac\na|b\na+b aab\nfoo bar\nfoobar\ncolor colour\nthe the end\n\n' > "$RXF"
+for p in '\(ab\)\1' 'a\|x' 'a\+b' 'colou\?r' '\bbar' '\w\w\w ' '\<\(\w\+\) \1\>' 'a|b' 'a+b'; do
+    want=$(grep -n -- "$p" "$RXF")
+    got=$("$BIN" --grep --regex=bre "$p" "$RXF" 2>&1 | sed 's/^[^:]*://')
+    if [ -n "$want" ] && [ "$got" = "$want" ]; then
+        PASS=$((PASS + 1))
+    else
+        FAIL=$((FAIL + 1)); echo "FAIL: --regex=bre '$p': got '$got', GNU grep says '$want'"
+    fi
+done
+
+# The longest match from the leftmost start, which a replacement shows, and a
+# `*` with nothing in front of it, which is a plain one. GNU sed is the judge.
+for p in 'xa*\(ab\)*' '\(ab\|abab\)$' '^*'; do
+    printf 'xaaab abab\n' > "$RXF"
+    [ "$p" = '^*' ] && printf '*x\n' > "$RXF"
+    want=$(sed "s/$p/-/" "$RXF")
+    "$BIN" --replace --regex=bre "$p" - "$RXF" >/dev/null 2>&1
+    assert_rc "--replace --regex=bre '$p'" 0 $?
+    assert_file "--regex=bre '$p' replaces what GNU sed does" "$RXF" "$want"
+done
+printf 'abab x\nabac\n' > "$RXF"
+
+# Which flavors take a backreference, as --help says it.
+OUT=$("$BIN" --grep --regex=pcre '(ab)\1' "$RXF" 2>&1)
+assert_rc '--regex=pcre takes a backreference' 0 $?
+assert_err_has '--regex=pcre matches a backreference' "$RXF:1:abab x" "$OUT"
+"$BIN" --grep --regex=re2 '(ab)\1' "$RXF" >/dev/null 2>&1
+assert_rc '--regex=re2 refuses a backreference' 2 $?
+"$BIN" --grep --regex=vim '\(ab\)\1' "$RXF" >/dev/null 2>&1
+assert_rc '--regex=vim refuses a backreference' 2 $?
+printf 'abab\nab1\n' > "$RXF"
+OUT=$("$BIN" --grep --regex=ere '(ab)\1' "$RXF" 2>&1)
+assert_rc '--regex=ere reads \1 as the digit 1' 0 $?
+case "$OUT" in
+    "$RXF:2:ab1") PASS=$((PASS + 1)) ;;
+    *) FAIL=$((FAIL + 1)); echo "FAIL: --regex=ere '(ab)\\1' output: '$OUT'" ;;
+esac
+# NEW is literal text: no group references in it.
+"$BIN" --replace --regex=pcre '(ab)\1' '<\1>' "$RXF" >/dev/null 2>&1
+assert_rc '--replace --regex=pcre with a \1 in NEW' 0 $?
+assert_file 'a \1 in NEW is literal text' "$RXF" "$(printf '<\\1>\nab1')"
+
+# A search that gives up is an error, not "no match". Line 2 is the classic
+# exponential case; line 1 and line 3 match.
+LONG=$(printf 'a%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30)
+printf 'aaaa!\n%s%s\naaaa!\n' "$LONG" "$LONG" > "$RXF"
+GAVE="$(cat "$RXF")"
+for v in --replace --replace-all; do
+    err=$("$BIN" $v --regex=pcre '(a+)+!' X "$RXF" 2>&1 >/dev/null); rc=$?
+    assert_rc "$v --regex=pcre gives up (1.13.2: replaced line 1 only, 0)" 2 $rc
+    assert_err_has "$v says that it gave up" 'gave up' "$err"
+    assert_file "$v that gave up leaves FILE alone" "$RXF" "$GAVE"
+done
+"$BIN" --replace-all --regex=pcre '(a+)+!' X --expect-N=1 "$RXF" >/dev/null 2>&1
+assert_rc '--replace-all that gave up, over an --expect-N that would have held' 2 $?
+out=$("$BIN" --grep --regex=pcre '(a+)+!' "$RXF" 2>/dev/null); rc=$?
+assert_rc '--grep --regex=pcre gives up on a line (1.13.2: 0, line skipped)' 2 $rc
+assert_err_has '--grep prints what it found before that' "$RXF:1:aaaa!" "$out"
+err=$("$BIN" --grep --regex=pcre '(a+)+!' "$RXF" 2>&1 >/dev/null)
+assert_err_has '--grep names the line' "at line 2 of $RXF" "$err"
+printf '%s%s\n' "$LONG" "$LONG" > "$RXF.2"
+err=$("$BIN" --grepfiles --regex=pcre '(a+)+!' "$RXF.2" "$RXF" 2>&1 >/dev/null); rc=$?
+assert_rc '--grepfiles --regex=pcre gives up on a line (1.13.2: 0)' 2 $rc
+assert_err_has '--grepfiles names the file' "at line 1 of $RXF.2" "$err"
+"$BIN" --grep --regex=bre '\(a*\)*\(a*\)*\1\2b' "$RXF.2" >/dev/null 2>&1
+assert_rc '--grep --regex=bre with a backreference gives up' 2 $?
+"$BIN" --grep --regex=pcre 'b' "$RXF.2" >/dev/null 2>&1
+assert_rc '--grep --regex=pcre that finds nothing is still 1' 1 $?
+
+# The step limit grows with the text, so a match far into a big file is found
+# (1.13.2: "OLD not found", past about the 300th kilobyte).
+awk 'BEGIN { for (i = 0; i < 40000; i++) print "filler line number " i; print "the NEEDLE42 is here" }' > "$RXF"
+for r in 'pcre NEEDLE\d+' 'pcre (foo|NEED)LE\w+' 'bre \([A-Z]\)\1DLE42'; do
+    "$BIN" --replace --dry-run --regex="${r%% *}" "${r#* }" X "$RXF" >/dev/null 2>&1
+    assert_rc "--replace --regex=$r in the last line of a megabyte" 0 $?
+done
+# Out of room to backtrack in, long before it is out of steps.
+head -c 6000000 /dev/zero | tr '\0' a > "$RXF"
+"$BIN" --replace --dry-run --regex=pcre '(a|c)*b' X "$RXF" >/dev/null 2>&1
+assert_rc '--replace --regex=pcre out of backtracking room' 2 $?
+rm -f "$RXF" "$RXF.2"
+
 echo "$PASS passed, $FAIL failed ($((PASS + FAIL)) total)"
 [ "$FAIL" = "0" ] || exit 1

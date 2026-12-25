@@ -21,6 +21,11 @@
 #     dashes are operators.
 #   - Prose tokenizes as ident runs, not a distinguished `prose`
 #     kind (our 10-kind palette doesn't have one).
+#   - A code span is one backtick to the next. CommonMark matches runs of
+#     equal length and never across a blank line; here a run of two or
+#     more is not one span, a stray backtick after a blank runs to the
+#     next one, and a span right after a word (``2^`N` ``) is punctuation
+#     around its text. The spans after any of these are read right.
 #   - Snake_case prose words (rare) fragment because `_` is an
 #     emphasis marker here, not an ident char. URL paths like
 #     `https://x.y/z` fragment into many tokens; `[text](url)` is
@@ -79,6 +84,8 @@ punctuation = [
     "[", "]", "(", ")", "{", "}",
     ",", ";", ".",
     "\"", "'",
+    # A backtick that opens no code span — see the rules.
+    "`",
 ]
 
 
@@ -101,15 +108,50 @@ punctuation = [
 [[rules]]
 match = "compose_fenced"
 start = "```"
+start_after = "\n \t>"
 end = "```"
 end_indent = " \t>"
 
 
-# Inline code `` `...` ``.
+# A fence of four or five backticks closes at a run of as many, so its
+# body can show a three-backtick fence. Column 0 only, opener and closer:
+# elsewhere such a run is nearly always a code span about fences. A longer
+# run opens nothing.
+[[rules]]
+match = "compose_fenced"
+start = "````"
+start_after = "\n"
+end = "````"
+
+[[rules]]
+match = "compose_fenced"
+start = "`````"
+start_after = "\n"
+end = "`````"
+
+
+# A "```" that starts a line and is no fence — nothing closes it — makes
+# the text up to the next backtick one string, so a fence still being
+# typed shows its body as code.
+[[rules]]
+kind = "string"
+match = "pair"
+start = "```"
+start_after = "\n"
+end = "`"
+
+
+# Inline code `` `a` ``. A span opens at the input's start or after a
+# blank, the punctuation that precedes one, or a character outside ASCII
+# (the 64 letters at the end of the set stand for the 64 bytes such a
+# character can end in). After a word, a digit or `)` a backtick is most
+# often a closer: were it to open, one stray backtick would turn prose
+# and code round for the rest of the file.
 [[rules]]
 kind = "string"
 match = "pair"
 start = "`"
+start_after = " \t\r\n([{*/-+|>,.:;=~_\"'ĀāĂăĄąĆćĈĉĊċČčĎďĐđĒēĔĕĖėĘęĚěĜĝĞğĠġĢģĤĥĦħĨĩĪīĬĭĮįİıĲĳĴĵĶķĸĹĺĻļĽľĿ"
 end = "`"
 
 
